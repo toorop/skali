@@ -64,6 +64,15 @@ export function AdminPage() {
   const [newColVisibility, setNewColVisibility] = useState<'private' | 'restricted' | 'public'>(
     'restricted',
   );
+  const [editingColId, setEditingColId] = useState<string | null>(null);
+  const [editColTitle, setEditColTitle] = useState('');
+  const [editColDescription, setEditColDescription] = useState('');
+  const [editColVisibility, setEditColVisibility] = useState<'private' | 'restricted' | 'public'>(
+    'restricted',
+  );
+  const [editColGroupIds, setEditColGroupIds] = useState<string[]>([]);
+  const [editColUserIds, setEditColUserIds] = useState<string[]>([]);
+  const [savingCol, setSavingCol] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
@@ -186,6 +195,67 @@ export function AdminPage() {
     }
     setNewColTitle('');
     await loadAll();
+  };
+
+  const startEditCollection = (c: CollectionItem) => {
+    setEditingColId(c.id);
+    setEditColTitle(c.title);
+    setEditColDescription(c.description || '');
+    setEditColVisibility(c.visibility);
+    setEditColGroupIds(c.groupIds ?? []);
+    setEditColUserIds(c.userIds ?? []);
+  };
+
+  const saveEditCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingColId || !editColTitle.trim()) return;
+    setSavingCol(true);
+    try {
+      const trimmedTitle = editColTitle.trim();
+      await apiRequest(`/api/admin/collections/${editingColId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: trimmedTitle,
+          description: editColDescription.trim(),
+          visibility: editColVisibility,
+          groupIds: editColVisibility === 'restricted' ? editColGroupIds : [],
+          userIds: editColVisibility === 'restricted' ? editColUserIds : [],
+        }),
+      });
+
+      // Regenerate dedicated Collection OG card using its first video thumbnail if available
+      const colObj = collections.find((c) => c.id === editingColId);
+      const colVideoIds = colObj?.videoIds ?? [];
+      const coverVideo = colVideoIds
+        .map((vid) => videos.find((v) => v.id === vid))
+        .find((v) => Boolean(v?.thumbnailUrl));
+      const count = colVideoIds.length;
+      const badgeLabel =
+        count > 1 ? `Collection · ${count} vidéos` : count === 1 ? 'Collection · 1 vidéo' : 'Collection';
+      try {
+        const blob = await generateCollectionOgCardBlob(
+          trimmedTitle,
+          badgeLabel,
+          coverVideo?.thumbnailUrl ?? null,
+          site.name,
+        );
+        if (blob) {
+          const form = new FormData();
+          form.append('file', blob, 'og.jpg');
+          await apiRequest(`/api/admin/collections/${editingColId}/og-card`, {
+            method: 'POST',
+            body: form,
+          });
+        }
+      } catch {
+        // Best-effort collection OG refresh
+      }
+
+      setEditingColId(null);
+      await loadAll();
+    } finally {
+      setSavingCol(false);
+    }
   };
 
   const createGroup = async (e: React.FormEvent) => {
@@ -557,41 +627,206 @@ export function AdminPage() {
             </button>
           </form>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {collections.map((c) => (
-              <div
-                key={c.id}
-                className="flex items-center justify-between rounded-lg border bg-[var(--surface)] p-4"
-              >
-                <div>
-                  <Link to={`/c/${c.slug}`} className="text-sm font-medium hover:underline">
-                    {c.title}
-                  </Link>
-                  <p className="text-xs text-[var(--muted)]">
-                    {t(`visibility.${c.visibility}`)} · {c.videoIds?.length ?? 0} vidéos
-                  </p>
+          {editingColId && (
+            <form
+              onSubmit={saveEditCollection}
+              className="space-y-4 rounded-lg border bg-[var(--surface)] p-5"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">{t('admin.editCollection')}</h2>
+                <button
+                  type="button"
+                  onClick={() => setEditingColId(null)}
+                  className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+                  aria-label={t('common.close')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs text-[var(--muted)]">
+                    {t('admin.titleField')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editColTitle}
+                    onChange={(e) => setEditColTitle(e.target.value)}
+                    className="w-full rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+                  />
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShareColId(c.id)}
-                    className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--muted)]">
+                    {t('admin.visibilityField')}
+                  </label>
+                  <select
+                    value={editColVisibility}
+                    onChange={(e) =>
+                      setEditColVisibility(e.target.value as 'private' | 'restricted' | 'public')
+                    }
+                    className="w-full rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
                   >
-                    {t('video.share')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/collections/${c.id}`, { method: 'DELETE' });
-                      await loadAll();
-                    }}
-                    className="rounded p-1.5 text-[var(--muted)] hover:text-red-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    <option value="private">{t('visibility.private')}</option>
+                    <option value="restricted">{t('visibility.restricted')}</option>
+                    <option value="public">{t('visibility.public')}</option>
+                  </select>
                 </div>
               </div>
-            ))}
+              <div>
+                <label className="mb-1 block text-xs text-[var(--muted)]">
+                  {t('admin.descriptionField')}
+                </label>
+                <textarea
+                  rows={2}
+                  value={editColDescription}
+                  onChange={(e) => setEditColDescription(e.target.value)}
+                  className="w-full rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+                />
+              </div>
+
+              {editColVisibility === 'restricted' && (groups.length > 0 || users.length > 0) && (
+                <div className="space-y-2.5 rounded-md border bg-[var(--bg)] p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    {t('admin.restrictedAccess')}
+                  </p>
+                  {groups.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {groups.map((g) => {
+                        const active = editColGroupIds.includes(g.id);
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() =>
+                              setEditColGroupIds((prev) =>
+                                prev.includes(g.id)
+                                  ? prev.filter((x) => x !== g.id)
+                                  : [...prev, g.id],
+                              )
+                            }
+                            className={`rounded border px-2 py-0.5 text-xs ${
+                              active
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'bg-[var(--surface)] text-[var(--muted)]'
+                            }`}
+                          >
+                            {g.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {users.filter((u) => u.role !== 'admin').length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {users
+                        .filter((u) => u.role !== 'admin')
+                        .map((u) => {
+                          const active = editColUserIds.includes(u.id);
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() =>
+                                setEditColUserIds((prev) =>
+                                  prev.includes(u.id)
+                                    ? prev.filter((x) => x !== u.id)
+                                    : [...prev, u.id],
+                                )
+                              }
+                              className={`rounded border px-2 py-0.5 text-xs ${
+                                active
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                  : 'bg-[var(--surface)] text-[var(--muted)]'
+                              }`}
+                            >
+                              {u.displayName}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingColId(null)}
+                  className="rounded-md border px-3 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCol}
+                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                >
+                  {savingCol ? t('common.loading') : t('common.save')}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {collections.map((c) => {
+              const isEditing = editingColId === c.id;
+              return (
+                <div
+                  key={c.id}
+                  className={`flex items-center justify-between gap-3 rounded-lg border p-4 ${
+                    isEditing ? 'bg-[var(--surface-hover)]/70' : 'bg-[var(--surface)]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <Link to={`/c/${c.slug}`} className="text-sm font-medium hover:underline">
+                      {c.title}
+                    </Link>
+                    <p className="text-xs text-[var(--muted)]">
+                      {t(`visibility.${c.visibility}`)} · {c.videoIds?.length ?? 0} vidéos
+                    </p>
+                    {c.description && (
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--muted)]">
+                        {c.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isEditing ? (
+                      <span className="rounded-md border bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--muted)]">
+                        {t('admin.editing')}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => startEditCollection(c)}
+                        className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                      >
+                        {t('common.edit')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShareColId(c.id)}
+                      className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                    >
+                      {t('video.share')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (editingColId === c.id) setEditingColId(null);
+                        await apiRequest(`/api/admin/collections/${c.id}`, { method: 'DELETE' });
+                        await loadAll();
+                      }}
+                      className="rounded p-1.5 text-[var(--muted)] hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {shareColId && (

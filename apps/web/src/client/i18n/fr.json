@@ -127,6 +127,7 @@
     "copyInviteLink": "Copier le lien d'invitation",
     "newGroup": "Nouveau groupe",
     "newCollection": "Nouvelle collection",
+    "editCollection": "Modifier la collection",
     "newApiKey": "Nouvelle clé API",
     "apiKeyOnceNotice": "Copiez cette clé maintenant : elle ne sera plus jamais affichée.",
     "revoke": "Révoquer",
