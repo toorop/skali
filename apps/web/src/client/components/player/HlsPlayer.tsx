@@ -19,6 +19,18 @@ import type { VideoChapter } from '../../lib/types';
 interface WebKitVideoElement extends HTMLVideoElement {
   webkitShowPlaybackTargetPicker?: () => void;
   webkitCurrentPlaybackTargetIsWireless?: boolean;
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+  webkitDisplayingFullscreen?: boolean;
+}
+
+function isIosWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
 }
 
 interface HlsPlayerProps {
@@ -127,10 +139,14 @@ export function HlsPlayer({
       }
     };
 
-    // Prefer hls.js whenever MSE is supported (gives quality picker + capLevelToPlayerSize
-    // across Chromium, Firefox, Edge, and desktop Safari). Fall back to native HLS only
-    // when MSE is unavailable (e.g. iOS Safari).
-    if (Hls.isSupported()) {
+    // On iOS/iPadOS Safari, prefer native HLS (AVPlayer) so AirPlay to Apple TV,
+    // native iOS fullscreen (`webkitEnterFullscreen`), and PiP work seamlessly without
+    // ManagedMediaSource `blob:` restrictions. On desktop/Android browsers, prefer hls.js
+    // for the manual quality selector and `capLevelToPlayerSize`.
+    const preferNativeIosHls =
+      isIosWebKit() && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+
+    if (!preferNativeIosHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         backBufferLength: 60,
@@ -184,14 +200,22 @@ export function HlsPlayer({
     }
   }, [masterUrl, initialPositionSec, autoPlay]);
 
-  // Detect Safari AirPlay availability and wireless casting state
+  // Detect Safari AirPlay support and wireless casting state.
+  // Always expose the AirPlay button on Apple Safari (where `webkitShowPlaybackTargetPicker`
+  // exists) rather than waiting on `webkitplaybacktargetavailabilitychanged`, which iOS Safari
+  // may suppress or delay before playback starts.
   useEffect(() => {
     const video = videoRef.current as WebKitVideoElement | null;
     if (!video || typeof video.webkitShowPlaybackTargetPicker !== 'function') return;
 
+    video.disableRemotePlayback = false;
+    setAirplayAvailable(true);
+
     const onAvailability = (ev: Event) => {
       const avail = (ev as Event & { availability?: string }).availability;
-      setAirplayAvailable(avail === 'available');
+      if (avail === 'available') {
+        setAirplayAvailable(true);
+      }
     };
     const onWireless = () => {
       setAirplayActive(Boolean(video.webkitCurrentPlaybackTargetIsWireless));
@@ -459,19 +483,70 @@ export function HlsPlayer({
   }, [castConnected]);
 
   const toggleFullscreen = useCallback(async () => {
-    const el = containerRef.current;
+    const el = containerRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    const video = videoRef.current as WebKitVideoElement | null;
     if (!el) return;
-    if (!document.fullscreenElement) {
-      await el.requestFullscreen().catch(() => {});
+
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+
+    // On iPhone Safari, container fullscreen is unsupported; use native video fullscreen directly
+    if (video?.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === 'function') {
+      video.webkitExitFullscreen();
+      return;
+    }
+
+    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
+      if (typeof el.requestFullscreen === 'function') {
+        try {
+          await el.requestFullscreen();
+          return;
+        } catch {
+          // Fall through to WebKit / iOS native video fullscreen
+        }
+      }
+      if (typeof el.webkitRequestFullscreen === 'function') {
+        try {
+          await el.webkitRequestFullscreen();
+          return;
+        } catch {
+          // Fall through to iOS native video fullscreen
+        }
+      }
+      if (video && typeof video.webkitEnterFullscreen === 'function') {
+        video.webkitEnterFullscreen();
+      }
     } else {
-      await document.exitFullscreen().catch(() => {});
+      if (typeof document.exitFullscreen === 'function') {
+        await document.exitFullscreen().catch(() => {});
+      } else if (typeof doc.webkitExitFullscreen === 'function') {
+        await doc.webkitExitFullscreen();
+      }
     }
   }, []);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    const video = videoRef.current;
+    const onFs = () =>
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    const onWebkitBegin = () => setIsFullscreen(true);
+    const onWebkitEnd = () => setIsFullscreen(false);
+
     document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    video?.addEventListener('webkitbeginfullscreen', onWebkitBegin);
+    video?.addEventListener('webkitendfullscreen', onWebkitEnd);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+      video?.removeEventListener('webkitbeginfullscreen', onWebkitBegin);
+      video?.removeEventListener('webkitendfullscreen', onWebkitEnd);
+    };
   }, []);
 
   // Familiar keyboard shortcuts (Space/K, J/L, Left/Right, M, F)
@@ -594,7 +669,8 @@ export function HlsPlayer({
         poster={posterUrl || undefined}
         muted={muted}
         playsInline
-        {...{ 'x-webkit-airplay': 'allow' }}
+        disableRemotePlayback={false}
+        {...{ 'x-webkit-airplay': 'allow', airplay: 'allow' }}
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
         onPlay={() => setPlaying(true)}
