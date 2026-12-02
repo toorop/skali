@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n';
 import { apiRequest } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { formatDuration, parseTimecode } from '../../lib/format';
-import { generateOgCardBlob } from '../../lib/ogCanvas';
+import { generateCollectionOgCardBlob, generateOgCardBlob } from '../../lib/ogCanvas';
 import type {
   AdminUserItem,
   CollectionItem,
@@ -162,6 +162,40 @@ export function VideoEditorPanel({
         }),
       });
       await refreshOgCard(currentThumbUrl, title.trim());
+      // Best-effort refresh of dedicated OG cards for collections this video belongs to
+      if (selectedCollections.length > 0) {
+        await Promise.all(
+          selectedCollections.map(async (colId) => {
+            const col = collections.find((c) => c.id === colId);
+            if (!col) return;
+            const prevIds = col.videoIds ?? [];
+            const nextCount = prevIds.includes(videoId) ? prevIds.length : prevIds.length + 1;
+            const badgeLabel =
+              nextCount > 1
+                ? `Collection · ${nextCount} vidéos`
+                : nextCount === 1
+                  ? 'Collection · 1 vidéo'
+                  : 'Collection';
+            try {
+              const blob = await generateCollectionOgCardBlob(
+                col.title,
+                badgeLabel,
+                currentThumbUrl,
+                site.name,
+              );
+              if (!blob) return;
+              const form = new FormData();
+              form.append('file', blob, 'og.jpg');
+              await apiRequest(`/api/admin/collections/${col.id}/og-card`, {
+                method: 'POST',
+                body: form,
+              });
+            } catch {
+              // Ignore best-effort errors
+            }
+          }),
+        );
+      }
       setSavedNotice(true);
       onSaved();
       setTimeout(() => setSavedNotice(false), 2500);

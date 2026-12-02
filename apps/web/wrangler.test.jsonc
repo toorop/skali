@@ -7,7 +7,7 @@
     "directory": "./tests/fixtures/assets",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/", "/collections", "/c/*", "/api/*", "/media/*", "/v/*", "/embed/*", "/s/*"]
+    "run_worker_first": ["/", "/collections", "/c/*", "/og-site.jpg", "/og-collection/*", "/api/*", "/media/*", "/v/*", "/embed/*", "/s/*"]
   },
   "d1_databases": [
     {

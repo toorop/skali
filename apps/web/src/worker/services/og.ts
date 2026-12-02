@@ -6,13 +6,17 @@ export interface OpenGraphMeta {
   imageWidth?: number;
   imageHeight?: number;
   ogType?: 'website' | 'video.other';
+  embedUrl?: string;
+  embedWidth?: number;
+  embedHeight?: number;
+  oembedUrl?: string;
   pageUrl: string;
   siteName: string;
 }
 
 /**
- * Uses Cloudflare's native HTMLRewriter to inject OpenGraph / Twitter tags into the SPA index.html
- * without regex HTML parsing, stripping any static fallback OG/Twitter meta tags to avoid duplicates.
+ * Uses Cloudflare's native HTMLRewriter to inject OpenGraph / Twitter / oEmbed tags into index.html
+ * without regex HTML parsing, stripping any static fallback meta tags to avoid duplicates.
  */
 export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Response {
   const safeTitle = escapeAttr(meta.title);
@@ -21,6 +25,10 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
   const safeSite = escapeAttr(meta.siteName);
   const ogType = meta.ogType ?? 'website';
 
+  const hasEmbed = Boolean(meta.embedUrl);
+  const embedW = meta.embedWidth ?? 1280;
+  const embedH = meta.embedHeight ?? 720;
+
   const tags: string[] = [
     `<meta name="description" content="${safeDesc}" />`,
     `<meta property="og:site_name" content="${safeSite}" />`,
@@ -28,7 +36,7 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
     `<meta property="og:title" content="${safeTitle}" />`,
     `<meta property="og:description" content="${safeDesc}" />`,
     `<meta property="og:url" content="${safeUrl}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:card" content="${hasEmbed ? 'player' : 'summary_large_image'}" />`,
     `<meta name="twitter:title" content="${safeTitle}" />`,
     `<meta name="twitter:description" content="${safeDesc}" />`,
   ];
@@ -45,6 +53,25 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
     tags.push(`<meta name="twitter:image" content="${safeImg}" />`);
   }
 
+  if (meta.embedUrl) {
+    const safeEmbed = escapeAttr(meta.embedUrl);
+    tags.push(`<meta property="og:video" content="${safeEmbed}" />`);
+    tags.push(`<meta property="og:video:secure_url" content="${safeEmbed}" />`);
+    tags.push(`<meta property="og:video:type" content="text/html" />`);
+    tags.push(`<meta property="og:video:width" content="${embedW}" />`);
+    tags.push(`<meta property="og:video:height" content="${embedH}" />`);
+    tags.push(`<meta name="twitter:player" content="${safeEmbed}" />`);
+    tags.push(`<meta name="twitter:player:width" content="${embedW}" />`);
+    tags.push(`<meta name="twitter:player:height" content="${embedH}" />`);
+  }
+
+  if (meta.oembedUrl) {
+    const safeOembed = escapeAttr(meta.oembedUrl);
+    tags.push(
+      `<link rel="alternate" type="application/json+oembed" href="${safeOembed}" title="${safeTitle}" />`,
+    );
+  }
+
   const pageTitle =
     meta.title === meta.siteName ? meta.siteName : `${meta.title} — ${meta.siteName}`;
 
@@ -54,11 +81,14 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
         el.setInnerContent(pageTitle);
       },
     })
-    .on('meta[property^="og:"], meta[name^="twitter:"], meta[name="description"]', {
-      element(el) {
-        el.remove();
+    .on(
+      'meta[property^="og:"], meta[name^="twitter:"], meta[name="description"], link[type="application/json+oembed"]',
+      {
+        element(el) {
+          el.remove();
+        },
       },
-    })
+    )
     .on('head', {
       element(el) {
         el.append(`\n    ${tags.join('\n    ')}\n  `, { html: true });

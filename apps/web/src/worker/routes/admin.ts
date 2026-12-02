@@ -504,9 +504,44 @@ adminRoutes.patch('/collections/:id', zValidator('json', collectionSchema.partia
   return c.json({ data: { collection: updated } });
 });
 
+adminRoutes.post('/collections/:id/og-card', async (c) => {
+  const colId = c.req.param('id');
+  const db = c.get('db');
+  const existing = await db
+    .select()
+    .from(schema.collections)
+    .where(eq(schema.collections.id, colId))
+    .get();
+  if (!existing) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Collection not found' } }, 404);
+  }
+
+  const formData = await c.req.formData();
+  const file = formData.get('file');
+  if (!(file instanceof File)) {
+    return c.json({ error: { code: 'BAD_REQUEST', message: 'Missing OG image file' } }, 400);
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'Max OG card size is 2 MB' } }, 400);
+  }
+
+  const r2Key = `collections/${colId}/og.jpg`;
+  await c.env.MEDIA_BUCKET.put(r2Key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: 'image/jpeg' },
+  });
+
+  await db
+    .update(schema.collections)
+    .set({ updatedAt: nowSec() })
+    .where(eq(schema.collections.id, colId));
+
+  return c.json({ data: { ogKey: r2Key } });
+});
+
 adminRoutes.delete('/collections/:id', async (c) => {
   const colId = c.req.param('id');
   await c.get('db').delete(schema.collections).where(eq(schema.collections.id, colId));
+  await c.env.MEDIA_BUCKET.delete(`collections/${colId}/og.jpg`);
   return c.json({ data: { ok: true } });
 });
 
@@ -849,7 +884,7 @@ adminRoutes.delete('/api-keys/:id', async (c) => {
 const settingsSchema = z.object({
   siteName: z.string().trim().min(1).max(80).optional(),
   defaultLocale: z.enum(['fr', 'en']).optional(),
-  tagline: z.string().max(240).optional(),
+  tagline: z.string().trim().max(80).optional(),
 });
 
 adminRoutes.put('/settings', zValidator('json', settingsSchema), async (c) => {
@@ -873,4 +908,32 @@ adminRoutes.put('/settings', zValidator('json', settingsSchema), async (c) => {
   }
 
   return c.json({ data: { ok: true } });
+});
+
+adminRoutes.post('/site-og-card', async (c) => {
+  const formData = await c.req.formData();
+  const file = formData.get('file');
+  if (!(file instanceof File)) {
+    return c.json({ error: { code: 'BAD_REQUEST', message: 'Missing OG image file' } }, 400);
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'Max OG card size is 2 MB' } }, 400);
+  }
+
+  const r2Key = 'site/og-default.jpg';
+  await c.env.MEDIA_BUCKET.put(r2Key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: 'image/jpeg' },
+  });
+
+  const now = nowSec();
+  await c
+    .get('db')
+    .insert(schema.siteSettings)
+    .values({ key: 'site_og_updated_at', value: String(now), updatedAt: now })
+    .onConflictDoUpdate({
+      target: schema.siteSettings.key,
+      set: { value: String(now), updatedAt: now },
+    });
+
+  return c.json({ data: { ogKey: r2Key, updatedAt: now } });
 });

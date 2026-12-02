@@ -12,6 +12,8 @@
       "/",
       "/collections",
       "/c/*",
+      "/og-site.jpg",
+      "/og-collection/*",
       "/api/*",
       "/media/*",
       "/v/*",

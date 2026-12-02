@@ -124,7 +124,9 @@
     "revoke": "Révoquer",
     "revoked": "Révoquée",
     "siteName": "Nom du site",
-    "tagline": "Sous-titre (optionnel)",
+    "tagline": "Accroche de partage (optionnel)",
+    "taglinePlaceholder": "Galerie vidéo",
+    "taglineHint": "Texte court affiché sur la carte de partage par défaut du site (80 car. max).",
     "defaultLocale": "Langue par défaut"
   }
 }

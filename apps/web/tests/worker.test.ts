@@ -335,6 +335,69 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(ogPubHtml).toContain('og:title');
     expect(ogPubHtml).toContain('Vacances Bretagne 2025');
     expect(ogPubHtml).toContain('thumbs/og.jpg');
+    expect(ogPubHtml).toContain('property="og:video"');
+    expect(ogPubHtml).toContain('name="twitter:card" content="player"');
+    expect(ogPubHtml).toContain('application/json+oembed');
+
+    // Verify oEmbed JSON endpoint for public video
+    const oembedRes = await SELF.fetch(
+      `http://localhost/api/oembed?url=${encodeURIComponent(`http://localhost/v/${videoId}`)}`,
+    );
+    expect(oembedRes.status).toBe(200);
+    const oembedJson = (await oembedRes.json()) as { type: string; html: string; title: string };
+    expect(oembedJson.type).toBe('video');
+    expect(oembedJson.title).toBe('Vacances Bretagne 2025');
+    expect(oembedJson.html).toContain(`/embed/${videoId}`);
+
+    // Verify custom site OG card + tagline
+    await SELF.fetch('http://localhost/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ siteName: 'Skali Famille', tagline: 'Nos meilleurs souvenirs' }),
+    });
+    const siteOgForm = new FormData();
+    siteOgForm.append('file', new File(['FAKE_SITE_OG_BYTES'], 'og-default.jpg', { type: 'image/jpeg' }));
+    const siteOgRes = await SELF.fetch('http://localhost/api/admin/site-og-card', {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: siteOgForm,
+    });
+    expect(siteOgRes.status).toBe(200);
+    const customHomeHtml = await (await SELF.fetch('http://localhost/')).text();
+    expect(customHomeHtml).toContain('/og-site.jpg?v=');
+    expect(customHomeHtml).toContain('Nos meilleurs souvenirs');
+    const fetchedSiteOg = await SELF.fetch('http://localhost/og-site.jpg');
+    expect(fetchedSiteOg.status).toBe(200);
+    expect(await fetchedSiteOg.text()).toBe('FAKE_SITE_OG_BYTES');
+
+    // Verify dedicated Collection OG card (signed URL)
+    const colRes = await SELF.fetch('http://localhost/api/admin/collections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ title: 'Été 2025', visibility: 'public', videoIds: [videoId] }),
+    });
+    expect(colRes.status).toBe(201);
+    const {
+      data: { collection },
+    } = (await colRes.json()) as { data: { collection: { id: string; slug: string } } };
+    const colOgForm = new FormData();
+    colOgForm.append('file', new File(['FAKE_COL_OG_BYTES'], 'og.jpg', { type: 'image/jpeg' }));
+    expect(
+      (
+        await SELF.fetch(`http://localhost/api/admin/collections/${collection.id}/og-card`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie },
+          body: colOgForm,
+        })
+      ).status,
+    ).toBe(200);
+    const colPageHtml = await (await SELF.fetch(`http://localhost/c/${collection.slug}`)).text();
+    expect(colPageHtml).toContain('Été 2025');
+    const colImgMatch = colPageHtml.match(/property="og:image" content="([^"]+)"/);
+    expect(colImgMatch?.[1]).toContain(`/og-collection/${collection.id}/`);
+    const colImgRes = await SELF.fetch(colImgMatch![1]!.replace('http://localhost:5173', 'http://localhost'));
+    expect(colImgRes.status).toBe(200);
+    expect(await colImgRes.text()).toBe('FAKE_COL_OG_BYTES');
 
     const pubPlay = await SELF.fetch(`http://localhost/api/videos/${videoId}/playback`, {
       method: 'POST',

@@ -18,6 +18,7 @@ import { useI18n } from '../i18n';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate, formatDuration } from '../lib/format';
+import { generateCollectionOgCardBlob, generateSiteOgCardBlob } from '../lib/ogCanvas';
 import type {
   AdminUserItem,
   ApiKeyItem,
@@ -129,10 +130,26 @@ export function AdminPage() {
   const createCollection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newColTitle.trim()) return;
-    await apiRequest('/api/admin/collections', {
+    const titleTrimmed = newColTitle.trim();
+    const res = await apiRequest<{ collection?: { id: string } }>('/api/admin/collections', {
       method: 'POST',
-      body: JSON.stringify({ title: newColTitle.trim(), visibility: newColVisibility }),
+      body: JSON.stringify({ title: titleTrimmed, visibility: newColVisibility }),
     });
+    if (res.collection?.id) {
+      try {
+        const blob = await generateCollectionOgCardBlob(titleTrimmed, 'Collection', null, site.name);
+        if (blob) {
+          const form = new FormData();
+          form.append('file', blob, 'og.jpg');
+          await apiRequest(`/api/admin/collections/${res.collection.id}/og-card`, {
+            method: 'POST',
+            body: form,
+          });
+        }
+      } catch {
+        // Best-effort collection OG generation
+      }
+    }
     setNewColTitle('');
     await loadAll();
   };
@@ -189,10 +206,25 @@ export function AdminPage() {
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedName = siteName.trim();
+    const trimmedTagline = tagline.trim().slice(0, 80);
     await apiRequest('/api/admin/settings', {
       method: 'PUT',
-      body: JSON.stringify({ siteName, tagline, defaultLocale }),
+      body: JSON.stringify({ siteName: trimmedName, tagline: trimmedTagline, defaultLocale }),
     });
+    try {
+      const blob = await generateSiteOgCardBlob(trimmedName, trimmedTagline);
+      if (blob) {
+        const form = new FormData();
+        form.append('file', blob, 'og-default.jpg');
+        await apiRequest('/api/admin/site-og-card', {
+          method: 'POST',
+          body: form,
+        });
+      }
+    } catch {
+      // Best-effort site OG card update
+    }
     await refreshAuth();
     setSettingsSaved(true);
     setTimeout(() => setSettingsSaved(false), 2000);
@@ -788,13 +820,19 @@ export function AdminPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.tagline')}</label>
+            <div className="mb-1 flex items-center justify-between text-xs text-[var(--muted)]">
+              <label>{t('admin.tagline')}</label>
+              <span className="tabular-nums">{tagline.length}/80</span>
+            </div>
             <input
               type="text"
+              maxLength={80}
               value={tagline}
               onChange={(e) => setTagline(e.target.value)}
+              placeholder={t('admin.taglinePlaceholder')}
               className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
             />
+            <p className="mt-1 text-[11px] text-[var(--muted)]">{t('admin.taglineHint')}</p>
           </div>
           <div>
             <label className="mb-1 block text-xs text-[var(--muted)]">
