@@ -14,49 +14,50 @@ export function Header() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const isAdminPage = location.pathname.startsWith('/admin');
-  const urlQuery = location.pathname === '/' || isAdminPage ? searchParams.get('q') || '' : '';
+  const isCollectionsIndex = location.pathname === '/collections';
+  const isCollectionDetail = location.pathname.startsWith('/c/');
+  const isContextualSearchRoute =
+    location.pathname === '/' || isAdminPage || isCollectionsIndex || isCollectionDetail;
+
+  const urlQuery = isContextualSearchRoute ? searchParams.get('q') || '' : '';
   const [query, setQuery] = useState(urlQuery);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const userEditedRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
 
   const buildSearchTarget = (trimmed: string) => {
-    if (isAdminPage) {
+    if (isContextualSearchRoute && location.pathname !== '/') {
       const next = new URLSearchParams(searchParams);
       if (trimmed) next.set('q', trimmed);
       else next.delete('q');
       const qs = next.toString();
-      return qs ? `/admin?${qs}` : '/admin';
+      return qs ? `${location.pathname}?${qs}` : location.pathname;
     }
     return trimmed ? `/?q=${encodeURIComponent(trimmed)}` : '/';
   };
 
-  // Keep header input synced when URL query changes externally (e.g. clear pill or nav)
+  // Keep header input synced when URL query or route changes externally
   useEffect(() => {
-    if (!userEditedRef.current) {
+    if (debounceTimerRef.current === null) {
       setQuery(urlQuery);
     }
-    userEditedRef.current = false;
   }, [urlQuery]);
 
-  // Live debounced search filtering as the user types
   useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed === urlQuery.trim()) return;
-
-    if (!trimmed) {
-      if ((location.pathname === '/' || isAdminPage) && urlQuery) {
-        navigate(buildSearchTarget(''), { replace: true });
-      }
-      return;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
+    setQuery(urlQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
 
-    const timer = window.setTimeout(() => {
-      navigate(buildSearchTarget(trimmed), {
-        replace: location.pathname === '/' || isAdminPage,
-      });
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [query, urlQuery, location.pathname, isAdminPage, navigate, searchParams]);
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
   // Re-show the draft notice if the number of pending drafts increases
   useEffect(() => {
@@ -65,21 +66,59 @@ export function Header() {
     }
   }, [draftsCount]);
 
+  const handleQueryChange = (nextValue: string) => {
+    setQuery(nextValue);
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    const trimmed = nextValue.trim();
+    if (!trimmed) {
+      if (isContextualSearchRoute && urlQuery) {
+        navigate(buildSearchTarget(''), { replace: true });
+      }
+      return;
+    }
+
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      navigate(buildSearchTarget(trimmed), {
+        replace: isContextualSearchRoute,
+      });
+    }, 220);
+  };
+
   const onSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     const q = query.trim();
     navigate(buildSearchTarget(q), {
-      replace: location.pathname === '/' || isAdminPage,
+      replace: isContextualSearchRoute,
     });
   };
 
   const clearSearch = () => {
-    userEditedRef.current = false;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     setQuery('');
-    if ((location.pathname === '/' || isAdminPage) && urlQuery) {
+    if (isContextualSearchRoute && urlQuery) {
       navigate(buildSearchTarget(''), { replace: true });
     }
   };
+
+  const searchPlaceholder = isAdminPage
+    ? t('admin.searchPlaceholder')
+    : isCollectionsIndex
+      ? t('collections.searchPlaceholder')
+      : isCollectionDetail
+        ? t('collections.searchVideosPlaceholder')
+        : t('nav.searchPlaceholder');
 
   const showDraftBanner =
     user?.role === 'admin' &&
@@ -138,11 +177,8 @@ export function Header() {
             <input
               type="text"
               value={query}
-              onChange={(e) => {
-                userEditedRef.current = true;
-                setQuery(e.target.value);
-              }}
-              placeholder={isAdminPage ? t('admin.searchPlaceholder') : t('nav.searchPlaceholder')}
+              onChange={(e) => handleQueryChange(e.target.value)}
+              placeholder={searchPlaceholder}
               className="w-full rounded-md border bg-[var(--surface)] py-1.5 pr-8 pl-9 text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-1 focus:ring-[var(--muted)]"
             />
             {query && (

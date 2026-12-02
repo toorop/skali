@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { VideoCard } from '../components/video/VideoCard';
 import { useI18n } from '../i18n';
@@ -21,28 +21,40 @@ export function HomePage() {
   const [loading, setLoading] = useState(true);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [mobileSearch, setMobileSearch] = useState(q);
+  const mobileTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setMobileSearch(q);
   }, [q]);
 
-  // Live debounced search on mobile input
   useEffect(() => {
-    const trimmed = mobileSearch.trim();
-    if (trimmed === q.trim()) return;
+    return () => {
+      if (mobileTimerRef.current !== null) {
+        window.clearTimeout(mobileTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMobileSearchChange = (nextValue: string) => {
+    setMobileSearch(nextValue);
+    if (mobileTimerRef.current !== null) {
+      window.clearTimeout(mobileTimerRef.current);
+      mobileTimerRef.current = null;
+    }
+    const trimmed = nextValue.trim();
     if (!trimmed) {
       const next = new URLSearchParams(searchParams);
       next.delete('q');
       setSearchParams(next, { replace: true });
       return;
     }
-    const timer = window.setTimeout(() => {
+    mobileTimerRef.current = window.setTimeout(() => {
+      mobileTimerRef.current = null;
       const next = new URLSearchParams(searchParams);
       next.set('q', trimmed);
       setSearchParams(next, { replace: true });
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [mobileSearch, q, searchParams, setSearchParams]);
+    }, 220);
+  };
 
   useEffect(() => {
     Promise.all([
@@ -115,7 +127,7 @@ export function HomePage() {
         <input
           type="text"
           value={mobileSearch}
-          onChange={(e) => setMobileSearch(e.target.value)}
+          onChange={(e) => handleMobileSearchChange(e.target.value)}
           placeholder={t('nav.searchPlaceholder')}
           className="w-full rounded-md border bg-[var(--surface)] py-2 pr-8 pl-9 text-sm"
         />

@@ -39,6 +39,10 @@
     "emptyTitle": "No videos available",
     "emptyHint": "Sign in to view private videos or publish your first video using the Skali desktop client."
   },
+  "collections": {
+    "searchPlaceholder": "Filter collections…",
+    "searchVideosPlaceholder": "Filter videos in this collection…"
+  },
   "video": {
     "recordedOn": "Recorded",
     "addedOn": "Added",
