@@ -568,7 +568,9 @@ impl App {
 
         let nav_bar = container(
             row![
-                text("Skali").size(16).color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                text("Skali")
+                    .size(16)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 Space::new().width(20),
                 tab_btn(s.tab_publish, self.tab == Tab::Publish, Tab::Publish),
                 tab_btn(s.tab_instances, self.tab == Tab::Instances, Tab::Instances),
@@ -825,7 +827,9 @@ impl App {
                 column![
                     row![
                         column![
-                            text(file_name).size(13).color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
+                            text(file_name)
+                                .size(13)
+                                .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
                             row![
                                 text(&job.instance_name)
                                     .size(11)
@@ -898,7 +902,9 @@ impl App {
         for inst in &self.config.instances {
             let is_active = self.config.active_instance.as_deref() == Some(&inst.name);
             let mut title_row = row![
-                text(&inst.name).size(13).color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
+                text(&inst.name)
+                    .size(13)
+                    .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -991,7 +997,9 @@ impl App {
 
         let ffmpeg_card = container(
             column![
-                text(s.ffmpeg_section).size(14).color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                text(s.ffmpeg_section)
+                    .size(14)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 text(ffmpeg_summary)
                     .size(11)
                     .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
@@ -1045,7 +1053,9 @@ impl App {
         let is_auto = self.config.hw_accel == HwAccelPreference::Auto;
         let hw_card = container(
             column![
-                text(s.hw_section).size(14).color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                text(s.hw_section)
+                    .size(14)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 row![
                     button(text(s.hw_auto).size(12))
                         .on_press(Message::SelectHwPref(HwAccelPreference::Auto))
@@ -1067,7 +1077,9 @@ impl App {
 
         let lang_card = container(
             row![
-                text(s.language_section).size(14).color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                text(s.language_section)
+                    .size(14)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 Space::new().width(Length::Fill),
                 button(
                     text(match self.config.language {
