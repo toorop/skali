@@ -1016,6 +1016,7 @@ impl App {
 
         let presets = vec![
             PresetOption(EncodePreset::Auto4k, lang),
+            PresetOption(EncodePreset::Archive4k, lang),
             PresetOption(EncodePreset::Max1080p, lang),
             PresetOption(EncodePreset::Eco, lang),
         ];

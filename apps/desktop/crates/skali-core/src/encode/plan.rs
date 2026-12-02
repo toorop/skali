@@ -7,6 +7,7 @@ use crate::ffmpeg::{HwEncoder, MediaProbe};
 pub enum EncodePreset {
     #[default]
     Auto4k,
+    Archive4k,
     Max1080p,
     Eco,
 }
@@ -15,6 +16,7 @@ impl EncodePreset {
     pub fn label_fr(&self) -> &'static str {
         match self {
             EncodePreset::Auto4k => "Auto / 4K",
+            EncodePreset::Archive4k => "Archivage / 4K HQ",
             EncodePreset::Max1080p => "1080p max",
             EncodePreset::Eco => "Éco",
         }
@@ -23,6 +25,7 @@ impl EncodePreset {
     pub fn label_en(&self) -> &'static str {
         match self {
             EncodePreset::Auto4k => "Auto / 4K",
+            EncodePreset::Archive4k => "Archive / 4K HQ",
             EncodePreset::Max1080p => "1080p max",
             EncodePreset::Eco => "Eco",
         }
@@ -110,6 +113,32 @@ impl EncodePlan {
                     audio_kbps: 128,
                 },
             ],
+            EncodePreset::Archive4k => &[
+                LadderSpec {
+                    short_edge: 2160,
+                    crf: 19,
+                    maxrate_kbps: 30_000,
+                    audio_kbps: 256,
+                },
+                LadderSpec {
+                    short_edge: 1440,
+                    crf: 19,
+                    maxrate_kbps: 18_000,
+                    audio_kbps: 192,
+                },
+                LadderSpec {
+                    short_edge: 1080,
+                    crf: 19,
+                    maxrate_kbps: 10_000,
+                    audio_kbps: 192,
+                },
+                LadderSpec {
+                    short_edge: 720,
+                    crf: 20,
+                    maxrate_kbps: 5_000,
+                    audio_kbps: 160,
+                },
+            ],
             EncodePreset::Max1080p => &[
                 LadderSpec {
                     short_edge: 1080,
@@ -162,7 +191,11 @@ impl EncodePlan {
         // Source is smaller than the smallest rung -> single rendition at native resolution
         if renditions.is_empty() {
             let (w, h) = (make_even(src_w), make_even(src_h));
-            let base_crf = if preset == EncodePreset::Eco { 25 } else { 22 };
+            let base_crf = match preset {
+                EncodePreset::Eco => 25,
+                EncodePreset::Archive4k => 19,
+                _ => 22,
+            };
             renditions.push(Rendition {
                 name: format!("{}p", src_short),
                 max_short_edge: src_short,
@@ -273,6 +306,20 @@ mod tests {
             (plan.renditions[2].width, plan.renditions[2].height),
             (1280, 720)
         );
+    }
+
+    #[test]
+    fn archive_4k_uses_higher_quality_targets() {
+        let plan = EncodePlan::from_probe(
+            &fake_probe(3840, 2160),
+            EncodePreset::Archive4k,
+            HwEncoder::Nvenc,
+        );
+        assert_eq!(plan.renditions.len(), 4);
+        assert_eq!(plan.renditions[0].crf, 19);
+        assert_eq!(plan.renditions[0].maxrate_kbps, 30_000);
+        assert_eq!(plan.renditions[1].height, 1440);
+        assert_eq!(plan.renditions[1].crf, 19);
     }
 
     #[test]

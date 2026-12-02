@@ -5,7 +5,7 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::encode::plan::EncodePlan;
+use crate::encode::plan::{EncodePlan, EncodePreset};
 use crate::encode::sprite::generate_sprite_sheet;
 use crate::encode::thumbs::generate_thumbnails;
 use crate::ffmpeg::{FfmpegBins, HwEncoder, MediaProbe};
@@ -183,28 +183,43 @@ where
             cmd.args(["-map", "0:a:0"]);
         }
 
+        let is_archive = plan.preset == EncodePreset::Archive4k;
         // Video encoder parameters per rendition
         cmd.args([&format!("-c:v:{i}"), plan.encoder.ffmpeg_h264_name()]);
         match plan.encoder {
             HwEncoder::Cpu => {
+                let preset = if is_archive { "slow" } else { "medium" };
                 cmd.args([
-                    &format!("-preset:v:{i}"),
-                    "medium",
-                    &format!("-crf:v:{i}"),
-                    &r.crf.to_string(),
-                    &format!("-profile:v:{i}"),
+                    format!("-preset:v:{i}").as_str(),
+                    preset,
+                    format!("-crf:v:{i}").as_str(),
+                    r.crf.to_string().as_str(),
+                    format!("-profile:v:{i}").as_str(),
                     "high",
                 ]);
             }
             HwEncoder::Nvenc => {
+                let preset = if is_archive { "p7" } else { "p6" };
+                let multipass = if is_archive { "fullres" } else { "qres" };
+                let lookahead = if is_archive { "32" } else { "20" };
                 cmd.args([
-                    &format!("-preset:v:{i}"),
-                    "p5",
-                    &format!("-rc:v:{i}"),
+                    format!("-preset:v:{i}").as_str(),
+                    preset,
+                    format!("-tune:v:{i}").as_str(),
+                    "hq",
+                    format!("-rc:v:{i}").as_str(),
                     "vbr",
-                    &format!("-cq:v:{i}"),
-                    &r.crf.to_string(),
-                    &format!("-b:v:{i}"),
+                    format!("-multipass:v:{i}").as_str(),
+                    multipass,
+                    format!("-spatial-aq:v:{i}").as_str(),
+                    "1",
+                    format!("-temporal-aq:v:{i}").as_str(),
+                    "1",
+                    format!("-rc-lookahead:v:{i}").as_str(),
+                    lookahead,
+                    format!("-cq:v:{i}").as_str(),
+                    r.crf.to_string().as_str(),
+                    format!("-b:v:{i}").as_str(),
                     "0",
                 ]);
             }

@@ -23,6 +23,7 @@ struct Cli {
 #[derive(Clone, Copy, ValueEnum)]
 enum CliPreset {
     Auto,
+    Archive,
     #[value(name = "1080p")]
     Max1080p,
     Eco,
@@ -32,6 +33,7 @@ impl From<CliPreset> for EncodePreset {
     fn from(value: CliPreset) -> Self {
         match value {
             CliPreset::Auto => EncodePreset::Auto4k,
+            CliPreset::Archive => EncodePreset::Archive4k,
             CliPreset::Max1080p => EncodePreset::Max1080p,
             CliPreset::Eco => EncodePreset::Eco,
         }
