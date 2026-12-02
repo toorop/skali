@@ -1,5 +1,7 @@
 import Hls from 'hls.js';
 import {
+  Airplay,
+  Cast,
   Maximize,
   Minimize,
   Pause,
@@ -10,11 +12,18 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { loadCastSdk, loadMediaOnCastSession } from '../../lib/cast';
 import { formatDuration, parseSpriteVtt, type SpriteCue } from '../../lib/format';
 import type { VideoChapter } from '../../lib/types';
 
+interface WebKitVideoElement extends HTMLVideoElement {
+  webkitShowPlaybackTargetPicker?: () => void;
+  webkitCurrentPlaybackTargetIsWireless?: boolean;
+}
+
 interface HlsPlayerProps {
   videoId: string;
+  title?: string;
   masterUrl: string;
   posterUrl?: string | null;
   spriteVttUrl?: string | null;
@@ -34,6 +43,7 @@ interface QualityOption {
 
 export function HlsPlayer({
   videoId,
+  title,
   masterUrl,
   posterUrl,
   spriteVttUrl,
@@ -51,6 +61,11 @@ export function HlsPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const hideControlsTimer = useRef<number | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const remotePlayerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const remoteCtrlRef = useRef<any>(null);
+  const lastRemoteTimeRef = useRef<number>(0);
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(initialMuted);
@@ -65,6 +80,13 @@ export function HlsPlayer({
   const [currentQuality, setCurrentQuality] = useState(-1);
   const [activeAutoHeight, setActiveAutoHeight] = useState<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+
+  // TV Casting state (Google Cast / Android TV + Safari AirPlay)
+  const [castAvailable, setCastAvailable] = useState(false);
+  const [castConnected, setCastConnected] = useState(false);
+  const [castDeviceName, setCastDeviceName] = useState('');
+  const [airplayAvailable, setAirplayAvailable] = useState(false);
+  const [airplayActive, setAirplayActive] = useState(false);
 
   // Timeline hover preview (sprite WebVTT)
   const [spriteCues, setSpriteCues] = useState<SpriteCue[]>([]);
@@ -162,13 +184,226 @@ export function HlsPlayer({
     }
   }, [masterUrl, initialPositionSec, autoPlay]);
 
+  // Detect Safari AirPlay availability and wireless casting state
+  useEffect(() => {
+    const video = videoRef.current as WebKitVideoElement | null;
+    if (!video || typeof video.webkitShowPlaybackTargetPicker !== 'function') return;
+
+    const onAvailability = (ev: Event) => {
+      const avail = (ev as Event & { availability?: string }).availability;
+      setAirplayAvailable(avail === 'available');
+    };
+    const onWireless = () => {
+      setAirplayActive(Boolean(video.webkitCurrentPlaybackTargetIsWireless));
+    };
+
+    video.addEventListener('webkitplaybacktargetavailabilitychanged', onAvailability);
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', onWireless);
+    return () => {
+      video.removeEventListener('webkitplaybacktargetavailabilitychanged', onAvailability);
+      video.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', onWireless);
+    };
+  }, [masterUrl]);
+
+  // Lazy-initialize Google Cast (Chromecast / Android TV)
+  useEffect(() => {
+    let cancelled = false;
+    let cleanupListeners: (() => void) | null = null;
+
+    void loadCastSdk().then((ok) => {
+      if (cancelled || !ok || !window.cast?.framework) return;
+      const castFw = window.cast.framework;
+      const ctx = castFw.CastContext.getInstance();
+      const rp = new castFw.RemotePlayer();
+      const ctrl = new castFw.RemotePlayerController(rp);
+      remotePlayerRef.current = rp;
+      remoteCtrlRef.current = ctrl;
+
+      const syncCastState = () => {
+        const state = ctx.getCastState();
+        setCastAvailable(state !== castFw.CastState.NO_DEVICES_AVAILABLE);
+        const session = ctx.getCurrentSession();
+        const connected = state === castFw.CastState.CONNECTED && Boolean(session);
+        setCastConnected(connected);
+        if (connected && session) {
+          const name = session.getCastDevice?.()?.friendlyName || 'TV';
+          setCastDeviceName(name);
+        } else {
+          setCastDeviceName('');
+        }
+      };
+
+      const onCastStateChanged = () => syncCastState();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const onSessionStateChanged = (ev: any) => {
+        const session = ctx.getCurrentSession();
+        if (
+          (ev.sessionState === castFw.SessionState.SESSION_STARTED ||
+            ev.sessionState === castFw.SessionState.SESSION_RESUMED) &&
+          session
+        ) {
+          const localTime = videoRef.current?.currentTime || 0;
+          videoRef.current?.pause();
+          void loadMediaOnCastSession(session, {
+            masterUrl,
+            title,
+            posterUrl,
+            currentTime: localTime,
+          }).catch(() => {});
+        } else if (ev.sessionState === castFw.SessionState.SESSION_ENDED) {
+          if (videoRef.current && lastRemoteTimeRef.current > 0) {
+            videoRef.current.currentTime = lastRemoteTimeRef.current;
+          }
+          setPlaying(false);
+        }
+        syncCastState();
+      };
+
+      const onRemoteTime = () => {
+        if (rp.isConnected && Number.isFinite(rp.currentTime)) {
+          lastRemoteTimeRef.current = rp.currentTime;
+          setCurrentTime(rp.currentTime);
+        }
+      };
+      const onRemoteDuration = () => {
+        if (rp.isConnected && Number.isFinite(rp.duration) && rp.duration > 0) {
+          setDuration(rp.duration);
+        }
+      };
+      const onRemotePaused = () => {
+        if (rp.isConnected) {
+          setPlaying(!rp.isPaused);
+        }
+      };
+      const onRemoteMuted = () => {
+        if (rp.isConnected) {
+          setMuted(Boolean(rp.isMuted));
+        }
+      };
+      const onRemoteVolume = () => {
+        if (rp.isConnected && Number.isFinite(rp.volumeLevel)) {
+          setVolume(rp.volumeLevel);
+        }
+      };
+
+      ctx.addEventListener(castFw.CastContextEventType.CAST_STATE_CHANGED, onCastStateChanged);
+      ctx.addEventListener(
+        castFw.CastContextEventType.SESSION_STATE_CHANGED,
+        onSessionStateChanged,
+      );
+      ctrl.addEventListener(castFw.RemotePlayerEventType.CURRENT_TIME_CHANGED, onRemoteTime);
+      ctrl.addEventListener(castFw.RemotePlayerEventType.DURATION_CHANGED, onRemoteDuration);
+      ctrl.addEventListener(castFw.RemotePlayerEventType.IS_PAUSED_CHANGED, onRemotePaused);
+      ctrl.addEventListener(castFw.RemotePlayerEventType.IS_MUTED_CHANGED, onRemoteMuted);
+      ctrl.addEventListener(castFw.RemotePlayerEventType.VOLUME_LEVEL_CHANGED, onRemoteVolume);
+
+      syncCastState();
+
+      // If already casting when navigating to a new video, load it right away on the TV
+      const activeSession = ctx.getCurrentSession();
+      if (activeSession) {
+        videoRef.current?.pause();
+        void loadMediaOnCastSession(activeSession, {
+          masterUrl,
+          title,
+          posterUrl,
+          currentTime: initialPositionSec,
+        }).catch(() => {});
+      }
+
+      cleanupListeners = () => {
+        ctx.removeEventListener(castFw.CastContextEventType.CAST_STATE_CHANGED, onCastStateChanged);
+        ctx.removeEventListener(
+          castFw.CastContextEventType.SESSION_STATE_CHANGED,
+          onSessionStateChanged,
+        );
+        ctrl.removeEventListener(castFw.RemotePlayerEventType.CURRENT_TIME_CHANGED, onRemoteTime);
+        ctrl.removeEventListener(castFw.RemotePlayerEventType.DURATION_CHANGED, onRemoteDuration);
+        ctrl.removeEventListener(castFw.RemotePlayerEventType.IS_PAUSED_CHANGED, onRemotePaused);
+        ctrl.removeEventListener(castFw.RemotePlayerEventType.IS_MUTED_CHANGED, onRemoteMuted);
+        ctrl.removeEventListener(castFw.RemotePlayerEventType.VOLUME_LEVEL_CHANGED, onRemoteVolume);
+      };
+    });
+
+    return () => {
+      cancelled = true;
+      cleanupListeners?.();
+    };
+  }, [masterUrl, title, posterUrl, initialPositionSec]);
+
+  const handleCastClick = useCallback(async () => {
+    const castFw = window.cast?.framework;
+    if (!castFw) return;
+    const ctx = castFw.CastContext.getInstance();
+    try {
+      await ctx.requestSession();
+      const session = ctx.getCurrentSession();
+      if (session) {
+        const localTime = videoRef.current?.currentTime || 0;
+        videoRef.current?.pause();
+        await loadMediaOnCastSession(session, {
+          masterUrl,
+          title,
+          posterUrl,
+          currentTime: localTime,
+        });
+      }
+    } catch {
+      // User dismissed picker or device unavailable
+    }
+  }, [masterUrl, title, posterUrl]);
+
+  const handleStopCast = useCallback(() => {
+    const castFw = window.cast?.framework;
+    const session = castFw?.CastContext?.getInstance()?.getCurrentSession();
+    if (session) {
+      session.endSession(true);
+    }
+  }, []);
+
+  const handleAirplayClick = useCallback(() => {
+    const video = videoRef.current as WebKitVideoElement | null;
+    if (!video || typeof video.webkitShowPlaybackTargetPicker !== 'function') return;
+
+    // Desktop Safari runs hls.js over MSE, which AirPlay cannot cast directly.
+    // Switch cleanly to native HLS on Safari before opening the AirPlay picker.
+    if (hlsRef.current && video.canPlayType('application/vnd.apple.mpegurl')) {
+      const resumeAt = video.currentTime || 0;
+      const wasPlaying = !video.paused;
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+      video.src = masterUrl;
+      video.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (resumeAt > 0 && video.duration && resumeAt < video.duration) {
+            video.currentTime = resumeAt;
+          }
+          if (wasPlaying) void video.play().catch(() => {});
+        },
+        { once: true },
+      );
+      setQualities([]);
+      setActiveAutoHeight(null);
+    }
+
+    video.webkitShowPlaybackTargetPicker();
+  }, [masterUrl]);
+
   // External seek requests (e.g. clicking a chapter in the list below)
   useEffect(() => {
-    if (seekRequestSec !== null && videoRef.current) {
+    if (seekRequestSec === null) return;
+    if (castConnected && remotePlayerRef.current && remoteCtrlRef.current) {
+      remotePlayerRef.current.currentTime = seekRequestSec;
+      remoteCtrlRef.current.seek();
+      setCurrentTime(seekRequestSec);
+      return;
+    }
+    if (videoRef.current) {
       videoRef.current.currentTime = seekRequestSec;
       void videoRef.current.play().catch(() => {});
     }
-  }, [seekRequestSec]);
+  }, [seekRequestSec, castConnected]);
 
   // Periodic watch progress persistence
   useEffect(() => {
@@ -199,6 +434,10 @@ export function HlsPlayer({
   }, [onProgressSave, videoId]);
 
   const togglePlay = useCallback(() => {
+    if (castConnected && remoteCtrlRef.current) {
+      remoteCtrlRef.current.playOrPause();
+      return;
+    }
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
@@ -206,14 +445,18 @@ export function HlsPlayer({
     } else {
       v.pause();
     }
-  }, []);
+  }, [castConnected]);
 
   const toggleMute = useCallback(() => {
+    if (castConnected && remoteCtrlRef.current) {
+      remoteCtrlRef.current.muteOrUnmute();
+      return;
+    }
     const v = videoRef.current;
     if (!v) return;
     v.muted = !v.muted;
     setMuted(v.muted);
-  }, []);
+  }, [castConnected]);
 
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -292,10 +535,18 @@ export function HlsPlayer({
 
   const handleBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = barRef.current?.getBoundingClientRect();
-    const v = videoRef.current;
-    if (!rect || !v || !duration) return;
+    if (!rect || !duration) return;
     const ratio = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1);
-    v.currentTime = ratio * duration;
+    const targetSec = ratio * duration;
+    if (castConnected && remotePlayerRef.current && remoteCtrlRef.current) {
+      remotePlayerRef.current.currentTime = targetSec;
+      remoteCtrlRef.current.seek();
+      setCurrentTime(targetSec);
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    v.currentTime = targetSec;
     setCurrentTime(v.currentTime);
   };
 
@@ -343,6 +594,7 @@ export function HlsPlayer({
         poster={posterUrl || undefined}
         muted={muted}
         playsInline
+        {...{ 'x-webkit-airplay': 'allow' }}
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
         onPlay={() => setPlaying(true)}
@@ -351,6 +603,7 @@ export function HlsPlayer({
           setControlsVisible(true);
         }}
         onTimeUpdate={() => {
+          if (castConnected) return;
           const v = videoRef.current;
           if (!v) return;
           setCurrentTime(v.currentTime);
@@ -359,13 +612,30 @@ export function HlsPlayer({
           }
         }}
         onLoadedMetadata={() => {
-          if (videoRef.current) setDuration(videoRef.current.duration || 0);
+          if (!castConnected && videoRef.current) setDuration(videoRef.current.duration || 0);
         }}
         className="h-full w-full cursor-pointer object-contain"
       />
 
+      {/* Active TV Cast overlay */}
+      {castConnected && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center text-white">
+          <Cast className="h-10 w-10 text-amber-400" />
+          <div className="text-sm font-medium">
+            {t('video.castingTo')} <span className="text-amber-300">{castDeviceName}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleStopCast}
+            className="rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
+          >
+            {t('video.stopCasting')}
+          </button>
+        </div>
+      )}
+
       {/* Centered Play overlay when paused */}
-      {!playing && (
+      {!playing && !castConnected && (
         <button
           type="button"
           onClick={togglePlay}
@@ -465,6 +735,12 @@ export function HlsPlayer({
                 onChange={(e) => {
                   const val = Number.parseFloat(e.target.value);
                   setVolume(val);
+                  if (castConnected && remotePlayerRef.current && remoteCtrlRef.current) {
+                    remotePlayerRef.current.volumeLevel = val;
+                    remoteCtrlRef.current.setVolumeLevel();
+                    setMuted(val === 0);
+                    return;
+                  }
                   if (videoRef.current) {
                     videoRef.current.volume = val;
                     videoRef.current.muted = val === 0;
@@ -487,6 +763,34 @@ export function HlsPlayer({
           </div>
 
           <div className="relative flex items-center gap-2">
+            {castAvailable && (
+              <button
+                type="button"
+                onClick={() => void handleCastClick()}
+                className={`rounded p-1 hover:bg-white/10 ${
+                  castConnected ? 'text-amber-400' : 'text-white'
+                }`}
+                title={castConnected ? t('video.stopCasting') : t('video.castToTv')}
+                aria-label={t('video.castToTv')}
+              >
+                <Cast className="h-4 w-4" />
+              </button>
+            )}
+
+            {airplayAvailable && (
+              <button
+                type="button"
+                onClick={handleAirplayClick}
+                className={`rounded p-1 hover:bg-white/10 ${
+                  airplayActive ? 'text-amber-400' : 'text-white'
+                }`}
+                title={t('video.airplay')}
+                aria-label={t('video.airplay')}
+              >
+                <Airplay className="h-4 w-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowSettings((s) => !s)}

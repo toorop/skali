@@ -63,7 +63,11 @@
     "quality": "Quality",
     "speed": "Speed",
     "qualityAuto": "Auto",
-    "resumedAt": "Resumed at"
+    "resumedAt": "Resumed at",
+    "castToTv": "Cast to TV",
+    "stopCasting": "Stop casting",
+    "castingTo": "Casting to",
+    "airplay": "AirPlay"
   },
   "login": {
     "title": "Magic link sign-in",

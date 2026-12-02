@@ -50,6 +50,7 @@ export function EmbedPage() {
     <div className="h-screen w-screen overflow-hidden bg-black">
       <HlsPlayer
         videoId={video.id}
+        title={video.title}
         masterUrl={playback.masterUrl}
         posterUrl={video.thumbnailUrl}
         spriteVttUrl={playback.spriteVttUrl}

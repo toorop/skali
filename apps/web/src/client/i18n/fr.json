@@ -63,7 +63,11 @@
     "quality": "Qualité",
     "speed": "Vitesse",
     "qualityAuto": "Auto",
-    "resumedAt": "Reprise à"
+    "resumedAt": "Reprise à",
+    "castToTv": "Caster sur la TV",
+    "stopCasting": "Arrêter la diffusion",
+    "castingTo": "Diffusion sur",
+    "airplay": "AirPlay"
   },
   "login": {
     "title": "Connexion par lien magique",

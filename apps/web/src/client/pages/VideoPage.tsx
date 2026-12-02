@@ -127,6 +127,7 @@ export function VideoPage() {
     <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
       <HlsPlayer
         videoId={video.id}
+        title={video.title}
         masterUrl={playback.masterUrl}
         posterUrl={video.thumbnailUrl}
         spriteVttUrl={playback.spriteVttUrl}
