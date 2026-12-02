@@ -4,7 +4,7 @@ mod worker;
 
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable,
-    text, text_input,
+    svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, window,
@@ -27,6 +27,9 @@ use crate::worker::{
     download_ytdlp_stream, run_job_stream,
 };
 
+const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const NAVBAR_LOGO_SVG: &[u8] = include_bytes!("../assets/skali-mark.svg");
+
 pub fn main() -> iced::Result {
     let initial_cfg = AppConfig::load().unwrap_or_default();
     logging::init(
@@ -34,6 +37,8 @@ pub fn main() -> iced::Result {
         AppConfig::log_file_path().ok(),
     );
     tracing::info!("Starting Skali desktop");
+
+    let window_icon = window::icon::from_file_data(WINDOW_ICON_PNG, None).ok();
 
     iced::application(App::boot, App::update, App::view)
         .title(App::title)
@@ -43,7 +48,11 @@ pub fn main() -> iced::Result {
             default_text_size: iced::Pixels(13.0),
             ..Default::default()
         })
-        .window_size((960.0, 660.0))
+        .window(window::Settings {
+            size: iced::Size::new(960.0, 660.0),
+            icon: window_icon,
+            ..Default::default()
+        })
         .run()
 }
 
@@ -927,10 +936,13 @@ impl App {
 
         let nav_bar = container(
             row![
+                svg(svg::Handle::from_memory(NAVBAR_LOGO_SVG))
+                    .width(22)
+                    .height(20),
                 text("Skali")
                     .size(16)
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                Space::new().width(20),
+                Space::new().width(18),
                 tab_btn(s.tab_publish, self.tab == Tab::Publish, Tab::Publish),
                 tab_btn(s.tab_youtube, self.tab == Tab::YouTube, Tab::YouTube),
                 tab_btn(s.tab_instances, self.tab == Tab::Instances, Tab::Instances),

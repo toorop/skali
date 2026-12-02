@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, Film, LogIn, LogOut, Moon, Search, Settings, Sun, X } from 'lucide-react';
+import { Bell, LogIn, LogOut, Moon, Search, Settings, Sun, X } from 'lucide-react';
+import { SkaliLogo } from './SkaliLogo';
 import { useI18n } from '../../i18n';
 import { useAuth } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
@@ -47,7 +48,7 @@ export function Header() {
               to="/"
               className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--fg)]"
             >
-              <Film className="h-5 w-5" />
+              <SkaliLogo className="h-6 w-6" />
               <span>{site.name}</span>
             </Link>
             <nav className="hidden items-center gap-4 text-sm sm:flex">
