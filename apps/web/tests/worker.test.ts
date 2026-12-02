@@ -336,7 +336,7 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(ogPubHtml).toContain('Vacances Bretagne 2025');
     expect(ogPubHtml).toContain('thumbs/og.jpg');
     expect(ogPubHtml).toContain('property="og:video"');
-    expect(ogPubHtml).toContain('name="twitter:card" content="player"');
+    expect(ogPubHtml).toContain('name="twitter:card" content="summary_large_image"');
     expect(ogPubHtml).toContain('application/json+oembed');
 
     // Verify oEmbed JSON endpoint for public video

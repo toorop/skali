@@ -25,7 +25,6 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
   const safeSite = escapeAttr(meta.siteName);
   const ogType = meta.ogType ?? 'website';
 
-  const hasEmbed = Boolean(meta.embedUrl);
   const embedW = meta.embedWidth ?? 1280;
   const embedH = meta.embedHeight ?? 720;
 
@@ -36,7 +35,7 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
     `<meta property="og:title" content="${safeTitle}" />`,
     `<meta property="og:description" content="${safeDesc}" />`,
     `<meta property="og:url" content="${safeUrl}" />`,
-    `<meta name="twitter:card" content="${hasEmbed ? 'player' : 'summary_large_image'}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${safeTitle}" />`,
     `<meta name="twitter:description" content="${safeDesc}" />`,
   ];
@@ -60,9 +59,6 @@ export function injectOpenGraph(response: Response, meta: OpenGraphMeta): Respon
     tags.push(`<meta property="og:video:type" content="text/html" />`);
     tags.push(`<meta property="og:video:width" content="${embedW}" />`);
     tags.push(`<meta property="og:video:height" content="${embedH}" />`);
-    tags.push(`<meta name="twitter:player" content="${safeEmbed}" />`);
-    tags.push(`<meta name="twitter:player:width" content="${embedW}" />`);
-    tags.push(`<meta name="twitter:player:height" content="${embedH}" />`);
   }
 
   if (meta.oembedUrl) {
