@@ -370,6 +370,19 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(fetchedSiteOg.status).toBe(200);
     expect(await fetchedSiteOg.text()).toBe('FAKE_SITE_OG_BYTES');
 
+    // Verify dynamic PWA manifest reflects configured site name & tagline
+    const manifestRes = await SELF.fetch('http://localhost/manifest.webmanifest');
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('content-type')).toContain('application/manifest+json');
+    const manifestJson = (await manifestRes.json()) as {
+      name: string;
+      description: string;
+      display: string;
+    };
+    expect(manifestJson.name).toBe('Skali Famille');
+    expect(manifestJson.description).toBe('Nos meilleurs souvenirs');
+    expect(manifestJson.display).toBe('standalone');
+
     // Verify dedicated Collection OG card (signed URL)
     const colRes = await SELF.fetch('http://localhost/api/admin/collections', {
       method: 'POST',

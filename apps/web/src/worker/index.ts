@@ -234,6 +234,56 @@ function injectDefaultSiteOg(
   });
 }
 
+// Dynamic PWA Web App Manifest using the instance's configured site name & tagline
+app.get('/manifest.webmanifest', async (c) => {
+  let siteName = c.env.SITE_NAME || 'Skali';
+  let description = DEFAULT_SITE_DESCRIPTION;
+  try {
+    const db = drizzle(c.env.DB, { schema });
+    const rows = await db.select().from(schema.siteSettings).all();
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    siteName = map.get('site_name') || siteName;
+    description = map.get('tagline')?.trim() || description;
+  } catch {
+    // Fallback to defaults
+  }
+
+  const shortName = siteName.length > 16 ? siteName.slice(0, 16).trim() : siteName;
+  return new Response(
+    JSON.stringify(
+      {
+        name: siteName,
+        short_name: shortName,
+        description,
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#0b0c0f',
+        theme_color: '#0b0c0f',
+        icons: [
+          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          {
+            src: '/icons/icon-maskable-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      },
+    },
+  );
+});
+
 // Homepage with default Skali OpenGraph card
 app.get('/', async (c) => {
   const spaResponse = await fetchSpaIndex(c);
