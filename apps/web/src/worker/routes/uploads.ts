@@ -326,7 +326,10 @@ uploadRoutes.post(
         .map((p) => `${r2Prefix}/${p}`);
     } else {
       const listed = await c.env.MEDIA_BUCKET.list({ prefix: `${r2Prefix}/thumbs/` });
-      autoThumbs = listed.objects.map((o) => o.key).sort();
+      autoThumbs = listed.objects
+        .map((o) => o.key)
+        .filter((k) => !k.endsWith('/thumbs/og.jpg'))
+        .sort();
     }
 
     const spriteKey = `${r2Prefix}/sprite/sprite.vtt`;

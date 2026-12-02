@@ -10,7 +10,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::config::{AppConfig, InstanceConfig};
-use crate::encode::{EncodePlan, EncodePreset, HwAccelPreference, encode_video_package};
+use crate::encode::{
+    EncodePlan, EncodePreset, HwAccelPreference, encode_video_package, generate_og_card,
+};
 use crate::ffmpeg::{FfmpegBins, HwEncoder, MediaProbe, detect_hw_encoders, probe_media};
 use crate::import::{
     ChapterInput, ImportMetadata, YoutubeHistory, YoutubeJobSource, YtdlpBin,
@@ -558,6 +560,29 @@ where
         job.auto_thumbnails = enc_out.auto_thumbnails;
         job.has_sprite = enc_out.has_sprite;
         job.total_size_bytes = enc_out.total_size_bytes;
+    }
+
+    // Pre-generate 1200x630 OpenGraph JPEG card (`thumbs/og.jpg`) from the cover thumbnail + title
+    let og_path = job.work_dir.join("thumbs").join("og.jpg");
+    if !og_path.exists() {
+        let cover_rel = job.preferred_thumbnail.clone().or_else(|| {
+            if job.auto_thumbnails.is_empty() {
+                None
+            } else {
+                Some(job.auto_thumbnails[job.auto_thumbnails.len() / 2].clone())
+            }
+        });
+        if let Some(rel) = cover_rel {
+            let cover_abs = job.work_dir.join(&rel);
+            if cover_abs.exists() {
+                let temp_dir = job.work_dir.join("_source");
+                if let Err(err) =
+                    generate_og_card(bins, &cover_abs, &title, &temp_dir, &og_path).await
+                {
+                    tracing::warn!("Could not generate OG card: {err}");
+                }
+            }
+        }
     }
 
     // Step 2: Init upload on Skali server if not already created

@@ -3,7 +3,9 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import { apiRequest } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
 import { formatDuration, parseTimecode } from '../../lib/format';
+import { generateOgCardBlob } from '../../lib/ogCanvas';
 import type {
   AdminUserItem,
   CollectionItem,
@@ -33,6 +35,7 @@ export function VideoEditorPanel({
   onDeleted,
 }: VideoEditorPanelProps) {
   const { t } = useI18n();
+  const { site } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -100,6 +103,22 @@ export function VideoEditorPanel({
     setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   };
 
+  const refreshOgCard = async (thumbUrl: string | null, nextTitle: string) => {
+    if (!thumbUrl) return;
+    try {
+      const blob = await generateOgCardBlob(thumbUrl, nextTitle, site.name);
+      if (!blob) return;
+      const form = new FormData();
+      form.append('file', blob, 'og.jpg');
+      await apiRequest(`/api/admin/videos/${videoId}/og-card`, {
+        method: 'POST',
+        body: form,
+      });
+    } catch {
+      // Best-effort OG card update
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -142,6 +161,7 @@ export function VideoEditorPanel({
           },
         }),
       });
+      await refreshOgCard(currentThumbUrl, title.trim());
       setSavedNotice(true);
       onSaved();
       setTimeout(() => setSavedNotice(false), 2500);
@@ -163,6 +183,7 @@ export function VideoEditorPanel({
       );
       setSelectedThumbnailKey(data.selectedThumbnailKey);
       setCurrentThumbUrl(data.thumbnailUrl);
+      await refreshOgCard(data.thumbnailUrl, title.trim());
       onSaved();
     } finally {
       setUploadingThumb(false);

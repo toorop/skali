@@ -185,9 +185,15 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     const anonSearchJson = (await anonSearch.json()) as { data: { videos: unknown[] } };
     expect(anonSearchJson.data.videos.length).toBe(0);
 
+    const ogHome = await SELF.fetch('http://localhost/');
+    const ogHomeHtml = await ogHome.text();
+    expect(ogHomeHtml).toContain('/og-default.png');
+    expect(ogHomeHtml).toContain('og:image:width');
+
     const ogDraft = await SELF.fetch(`http://localhost/v/${videoId}`);
     const ogDraftHtml = await ogDraft.text();
     expect(ogDraftHtml).not.toContain('Vacances Bretagne 2025');
+    expect(ogDraftHtml).toContain('/og-default.png');
 
     // 8. Admin can search via FTS5 (accent-insensitive)
     const adminSearch = await SELF.fetch('http://localhost/api/search?q=cote', {
@@ -269,7 +275,17 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     );
     expect(badPathRes.status).toBe(400);
 
-    // 10. Share link grants anonymous playback, then revocation blocks it
+    // Upload pre-generated OG card via admin endpoint -> used by /s/:token and public /v/:id
+    const ogForm = new FormData();
+    ogForm.append('file', new File(['FAKE_OG_JPEG_BYTES'], 'og.jpg', { type: 'image/jpeg' }));
+    const ogUploadRes = await SELF.fetch(`http://localhost/api/admin/videos/${videoId}/og-card`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: ogForm,
+    });
+    expect(ogUploadRes.status).toBe(200);
+
+    // 10. Share link grants anonymous playback & OG preview, then revocation blocks both
     const shareRes = await SELF.fetch('http://localhost/api/admin/share-links', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -279,6 +295,11 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     const {
       data: { shareLink },
     } = (await shareRes.json()) as { data: { shareLink: { id: string; token: string } } };
+
+    const shareOgRes = await SELF.fetch(`http://localhost/s/${shareLink.token}`);
+    const shareOgHtml = await shareOgRes.text();
+    expect(shareOgHtml).toContain('Vacances Bretagne 2025');
+    expect(shareOgHtml).toContain('thumbs/og.jpg');
 
     const sharePlay = await SELF.fetch(
       `http://localhost/api/videos/${videoId}/playback?share=${shareLink.token}`,
@@ -297,7 +318,12 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     );
     expect(revokedPlay.status).toBe(401);
 
-    // 11. Switch video to public -> OG tags injected & public edge cache headers set
+    const revokedOgRes = await SELF.fetch(`http://localhost/s/${shareLink.token}`);
+    const revokedOgHtml = await revokedOgRes.text();
+    expect(revokedOgHtml).not.toContain('Vacances Bretagne 2025');
+    expect(revokedOgHtml).toContain('/og-default.png');
+
+    // 11. Switch video to public -> OG tags injected with thumbs/og.jpg & public edge cache headers set
     await SELF.fetch(`http://localhost/api/admin/videos/${videoId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -308,6 +334,7 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     const ogPubHtml = await ogPub.text();
     expect(ogPubHtml).toContain('og:title');
     expect(ogPubHtml).toContain('Vacances Bretagne 2025');
+    expect(ogPubHtml).toContain('thumbs/og.jpg');
 
     const pubPlay = await SELF.fetch(`http://localhost/api/videos/${videoId}/playback`, {
       method: 'POST',
