@@ -34,11 +34,15 @@ pub struct AppConfig {
     #[serde(default)]
     pub custom_ffprobe_path: Option<PathBuf>,
     #[serde(default)]
+    pub custom_ytdlp_path: Option<PathBuf>,
+    #[serde(default)]
     pub active_instance: Option<String>,
     #[serde(default)]
     pub instances: Vec<InstanceConfig>,
     #[serde(default = "default_upload_concurrency")]
     pub upload_concurrency: usize,
+    #[serde(default)]
+    pub debug_log_to_file: bool,
 }
 
 fn default_upload_concurrency() -> usize {
@@ -53,9 +57,11 @@ impl Default for AppConfig {
             hw_accel: HwAccelPreference::Auto,
             custom_ffmpeg_path: None,
             custom_ffprobe_path: None,
+            custom_ytdlp_path: None,
             active_instance: None,
             instances: Vec::new(),
             upload_concurrency: default_upload_concurrency(),
+            debug_log_to_file: false,
         }
     }
 }
@@ -74,6 +80,14 @@ impl AppConfig {
     pub fn data_dir() -> Result<PathBuf> {
         let dirs = Self::project_dirs()?;
         Ok(dirs.data_local_dir().to_path_buf())
+    }
+
+    pub fn log_dir() -> Result<PathBuf> {
+        Ok(Self::data_dir()?.join("logs"))
+    }
+
+    pub fn log_file_path() -> Result<PathBuf> {
+        Ok(Self::log_dir()?.join("skali-desktop.log"))
     }
 
     pub fn load() -> Result<Self> {

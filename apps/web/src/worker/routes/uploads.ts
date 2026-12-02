@@ -39,6 +39,7 @@ const initUploadSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
   collectionIds: z.array(z.string().min(1).max(40)).max(20).optional(),
   autoThumbnails: z.array(z.string().max(120)).max(10).optional(),
+  preferredThumbnail: z.string().max(120).nullable().optional(),
   hasSprite: z.boolean().optional().default(true),
 });
 
@@ -53,6 +54,12 @@ uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUpload
   const safeAutoThumbs = (input.autoThumbnails ?? [])
     .map((p) => sanitizeRelativeMediaPath(p))
     .filter((p): p is string => Boolean(p && p.startsWith('thumbs/')));
+
+  const rawPreferred = input.preferredThumbnail
+    ? sanitizeRelativeMediaPath(input.preferredThumbnail)
+    : null;
+  const safePreferredThumb =
+    rawPreferred && rawPreferred.startsWith('thumbs/') ? rawPreferred : null;
 
   await db.insert(schema.videos).values({
     id: videoId,
@@ -71,8 +78,9 @@ uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUpload
     r2Prefix,
     hlsMasterKey: `${r2Prefix}/hls/master.m3u8`,
     spriteVttKey: input.hasSprite ? `${r2Prefix}/sprite/sprite.vtt` : null,
-    selectedThumbnailKey:
-      safeAutoThumbs.length > 0
+    selectedThumbnailKey: safePreferredThumb
+      ? `${r2Prefix}/${safePreferredThumb}`
+      : safeAutoThumbs.length > 0
         ? `${r2Prefix}/${safeAutoThumbs[Math.floor(safeAutoThumbs.length / 2)]}`
         : null,
     autoThumbnailsJson: JSON.stringify(safeAutoThumbs.map((p) => `${r2Prefix}/${p}`)),
@@ -275,6 +283,7 @@ const completeUploadSchema = z
   .object({
     sizeBytes: z.number().int().min(0).optional(),
     autoThumbnails: z.array(z.string().max(120)).max(10).optional(),
+    preferredThumbnail: z.string().max(120).nullable().optional(),
     hasSprite: z.boolean().optional(),
   })
   .optional();
@@ -323,7 +332,14 @@ uploadRoutes.post(
     const spriteKey = `${r2Prefix}/sprite/sprite.vtt`;
     const spriteHead = await c.env.MEDIA_BUCKET.head(spriteKey);
 
+    const rawPreferred = body?.preferredThumbnail
+      ? sanitizeRelativeMediaPath(body.preferredThumbnail)
+      : null;
+    const safePreferredKey =
+      rawPreferred && rawPreferred.startsWith('thumbs/') ? `${r2Prefix}/${rawPreferred}` : null;
+
     const selectedThumbnailKey =
+      safePreferredKey ||
       video.selectedThumbnailKey ||
       (autoThumbs.length > 0 ? autoThumbs[Math.floor(autoThumbs.length / 2)]! : null);
 

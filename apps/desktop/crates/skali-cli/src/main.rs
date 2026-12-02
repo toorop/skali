@@ -7,7 +7,10 @@ use skali_core::encode::{EncodePlan, EncodePreset, HwAccelPreference, encode_vid
 use skali_core::ffmpeg::{
     HwEncoder, detect_hw_encoders, download_managed_ffmpeg, locate_ffmpeg, probe_media,
 };
-use skali_core::import::{LocalFileSource, VideoSource};
+use skali_core::import::{
+    LocalFileSource, VideoSource, YoutubeCookieSource, YoutubeHistory, YoutubeJobSource,
+    download_managed_ytdlp, fetch_youtube_catalog, locate_ytdlp,
+};
 use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient, run_publish_job};
 
 #[derive(Parser)]
@@ -46,6 +49,16 @@ enum Commands {
     Ffmpeg {
         #[command(subcommand)]
         action: FfmpegCommands,
+    },
+    /// Check or download yt-dlp binary (used for YouTube imports)
+    Ytdlp {
+        #[command(subcommand)]
+        action: YtdlpCommands,
+    },
+    /// Import videos from external platforms (YouTube)
+    Import {
+        #[command(subcommand)]
+        action: ImportCommands,
     },
     /// Inspect media metadata using FFprobe
     Probe { file: PathBuf },
@@ -99,6 +112,42 @@ enum InstanceCommands {
 enum FfmpegCommands {
     Status,
     Download,
+}
+
+#[derive(Subcommand)]
+enum YtdlpCommands {
+    Status,
+    Download,
+}
+
+#[derive(Subcommand)]
+enum ImportCommands {
+    /// Import a YouTube video, playlist, or channel via yt-dlp (keeps thumbnail, description, tags, chapters)
+    Youtube {
+        /// YouTube video, playlist, or channel URL
+        url: String,
+        #[arg(long, default_value = "auto")]
+        preset: CliPreset,
+        #[arg(long)]
+        instance: Option<String>,
+        /// Browser to read cookies from for private/unlisted videos (e.g. chromium, firefox, brave)
+        #[arg(long)]
+        cookies_from_browser: Option<String>,
+        /// Path to a Netscape cookies.txt file
+        #[arg(long)]
+        cookies: Option<PathBuf>,
+        /// Only list discovered videos without downloading or uploading
+        #[arg(long)]
+        list_only: bool,
+        /// Optional maximum number of videos to import in this run
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Re-import videos even if their YouTube ID is already in history
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        cpu_only: bool,
+    },
 }
 
 #[tokio::main]
@@ -201,6 +250,175 @@ async fn main() -> Result<()> {
             }
         },
 
+        Commands::Ytdlp { action } => match action {
+            YtdlpCommands::Status => match locate_ytdlp(&cfg) {
+                Some(bin) => {
+                    println!("yt-dlp:  {} ({:?})", bin.path.display(), bin.source);
+                    println!("Version: {}", bin.version);
+                }
+                None => {
+                    println!(
+                        "yt-dlp not found. Run `skali ytdlp download` to install the official binary."
+                    );
+                }
+            },
+            YtdlpCommands::Download => {
+                let bin = download_managed_ytdlp(|p| {
+                    if let Some(total) = p.total_bytes {
+                        let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
+                        eprint!("\r{}: {:.1}%   ", p.stage, pct);
+                    } else {
+                        eprintln!("{}", p.stage);
+                    }
+                })
+                .await?;
+                eprintln!();
+                println!("Installed yt-dlp {} at {}", bin.version, bin.path.display());
+            }
+        },
+
+        Commands::Import { action } => match action {
+            ImportCommands::Youtube {
+                url,
+                preset,
+                instance,
+                cookies_from_browser,
+                cookies,
+                list_only,
+                limit,
+                force,
+                cpu_only,
+            } => {
+                let ytdlp = locate_ytdlp(&cfg).context(
+                    "yt-dlp not found. Run `skali ytdlp download` or install yt-dlp first.",
+                )?;
+                let cookie_src = if let Some(file) = cookies {
+                    YoutubeCookieSource::File(file)
+                } else if let Some(browser) = cookies_from_browser {
+                    YoutubeCookieSource::Browser(browser)
+                } else {
+                    YoutubeCookieSource::None
+                };
+
+                let history = YoutubeHistory::load().unwrap_or_default();
+                println!("Inspecting YouTube URL via yt-dlp ({})…", ytdlp.version);
+                let catalog = fetch_youtube_catalog(&ytdlp, &url, &cookie_src, &history).await?;
+
+                if let Some(title) = &catalog.source_title {
+                    println!("Source: {title}");
+                }
+                println!("Found {} video(s).", catalog.items.len());
+
+                if list_only {
+                    for (idx, item) in catalog.items.iter().enumerate() {
+                        let dur = item
+                            .duration_sec
+                            .map(|d| format!("{}:{:02}", (d as u64) / 60, (d as u64) % 60))
+                            .unwrap_or_else(|| "?".to_string());
+                        let date = item.upload_date.as_deref().unwrap_or("-");
+                        let imported_tag = if item.already_imported {
+                            " [already imported]"
+                        } else {
+                            ""
+                        };
+                        let avail_tag = item
+                            .availability
+                            .as_deref()
+                            .map(|a| format!(" ({a})"))
+                            .unwrap_or_default();
+                        println!(
+                            "{:>3}. [{}] {} ({}, {}){}{}",
+                            idx + 1,
+                            item.id,
+                            item.title,
+                            dur,
+                            date,
+                            avail_tag,
+                            imported_tag
+                        );
+                    }
+                    return Ok(());
+                }
+
+                let bins = locate_ffmpeg(&cfg).context("FFmpeg not found")?;
+                let inst = resolve_instance(&cfg, instance.as_deref())?.clone();
+                let hw_pref = if cpu_only {
+                    HwAccelPreference::CpuOnly
+                } else {
+                    cfg.hw_accel
+                };
+
+                let mut to_import: Vec<_> = catalog
+                    .items
+                    .into_iter()
+                    .filter(|item| force || !item.already_imported)
+                    .collect();
+                if let Some(max) = limit {
+                    to_import.truncate(max);
+                }
+
+                if to_import.is_empty() {
+                    println!(
+                        "All discovered videos have already been imported (use --force to re-import)."
+                    );
+                    return Ok(());
+                }
+
+                let mut queue = PublishQueue::load()?;
+                let total = to_import.len();
+
+                for (idx, item) in to_import.into_iter().enumerate() {
+                    if idx > 0 {
+                        // Gentle pause between consecutive YouTube downloads
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+                    println!(
+                        "\n[{}/{}] Importing '{}' ({})",
+                        idx + 1,
+                        total,
+                        item.title,
+                        item.id
+                    );
+                    let was_unlisted = item
+                        .availability
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case("unlisted"));
+                    let mut job = PublishQueue::new_youtube_job(
+                        YoutubeJobSource {
+                            video_id: item.id,
+                            url: item.url,
+                            title_hint: item.title,
+                            cookies: cookie_src.clone(),
+                            was_unlisted,
+                        },
+                        inst.name.clone(),
+                        preset.into(),
+                    )?;
+
+                    let res = run_publish_job(
+                        &mut job,
+                        &bins,
+                        Some(&ytdlp),
+                        &inst,
+                        hw_pref,
+                        cfg.upload_concurrency,
+                        print_event,
+                    )
+                    .await;
+
+                    if let Err(err) = res {
+                        job.status = JobStatus::Failed;
+                        job.last_error = Some(err.to_string());
+                        queue.jobs.push(job);
+                        queue.save()?;
+                        return Err(err);
+                    }
+                    queue.jobs.push(job);
+                    queue.save()?;
+                }
+            }
+        },
+
         Commands::Probe { file } => {
             let bins = locate_ffmpeg(&cfg).context("FFmpeg not found")?;
             let probe = probe_media(&bins, &file)?;
@@ -275,6 +493,7 @@ async fn main() -> Result<()> {
                 let res = run_publish_job(
                     &mut job,
                     &bins,
+                    None,
                     &inst,
                     hw_pref,
                     cfg.upload_concurrency,
@@ -296,6 +515,7 @@ async fn main() -> Result<()> {
 
         Commands::Resume => {
             let bins = locate_ffmpeg(&cfg).context("FFmpeg not found")?;
+            let ytdlp = locate_ytdlp(&cfg);
             let mut queue = PublishQueue::load()?;
             let mut resumed = 0;
 
@@ -308,6 +528,7 @@ async fn main() -> Result<()> {
                 let res = run_publish_job(
                     job,
                     &bins,
+                    ytdlp.as_ref(),
                     &inst,
                     cfg.hw_accel,
                     cfg.upload_concurrency,
@@ -344,6 +565,17 @@ fn resolve_instance<'a>(cfg: &'a AppConfig, name: Option<&str>) -> Result<&'a In
 
 fn print_event(ev: PublishEvent) {
     match ev {
+        PublishEvent::DownloadProgress {
+            percent,
+            speed,
+            stage,
+            ..
+        } => {
+            eprint!(
+                "\r{stage}: {percent:.1}% {}   ",
+                speed.as_deref().unwrap_or("")
+            );
+        }
         PublishEvent::Probed {
             title,
             duration_sec,

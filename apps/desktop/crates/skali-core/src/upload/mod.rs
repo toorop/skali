@@ -12,10 +12,19 @@ use uuid::Uuid;
 use crate::config::{AppConfig, InstanceConfig};
 use crate::encode::{EncodePlan, EncodePreset, HwAccelPreference, encode_video_package};
 use crate::ffmpeg::{FfmpegBins, HwEncoder, MediaProbe, detect_hw_encoders, probe_media};
-use crate::import::{ChapterInput, ImportMetadata};
+use crate::import::{
+    ChapterInput, ImportMetadata, YoutubeHistory, YoutubeJobSource, YtdlpBin,
+    convert_thumbnail_to_webp, download_youtube_video,
+};
 
 #[derive(Debug, Clone)]
 pub enum PublishEvent {
+    DownloadProgress {
+        job_id: String,
+        percent: f32,
+        speed: Option<String>,
+        stage: String,
+    },
     Probed {
         job_id: String,
         title: String,
@@ -51,6 +60,7 @@ pub enum PublishEvent {
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Pending,
+    Downloading,
     Encoding,
     Uploading,
     Completed,
@@ -61,6 +71,8 @@ pub enum JobStatus {
 pub struct PublishJob {
     pub id: String,
     pub source_path: PathBuf,
+    #[serde(default)]
+    pub youtube_source: Option<YoutubeJobSource>,
     pub instance_name: String,
     pub preset: EncodePreset,
     pub metadata: ImportMetadata,
@@ -69,10 +81,37 @@ pub struct PublishJob {
     pub remote_video_id: Option<String>,
     pub uploaded_files: HashSet<String>,
     pub auto_thumbnails: Vec<String>,
+    #[serde(default)]
+    pub preferred_thumbnail: Option<String>,
     pub has_sprite: bool,
     pub total_size_bytes: u64,
     pub admin_edit_url: Option<String>,
     pub last_error: Option<String>,
+}
+
+impl PublishJob {
+    pub fn display_name(&self) -> String {
+        if let Some(title) = self
+            .metadata
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return title.to_string();
+        }
+        if let Some(yt) = &self.youtube_source
+            && !yt.title_hint.trim().is_empty()
+        {
+            return yt.title_hint.trim().to_string();
+        }
+        self.source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("video")
+            .to_string()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -124,6 +163,7 @@ impl PublishQueue {
         Ok(PublishJob {
             id,
             source_path,
+            youtube_source: None,
             instance_name,
             preset,
             metadata,
@@ -132,6 +172,42 @@ impl PublishQueue {
             remote_video_id: None,
             uploaded_files: HashSet::new(),
             auto_thumbnails: Vec::new(),
+            preferred_thumbnail: None,
+            has_sprite: false,
+            total_size_bytes: 0,
+            admin_edit_url: None,
+            last_error: None,
+        })
+    }
+
+    pub fn new_youtube_job(
+        source: YoutubeJobSource,
+        instance_name: String,
+        preset: EncodePreset,
+    ) -> Result<PublishJob> {
+        let id = Uuid::new_v4().to_string();
+        let work_dir = AppConfig::data_dir()?.join("jobs").join(&id);
+        let metadata = ImportMetadata {
+            title: if source.title_hint.trim().is_empty() {
+                None
+            } else {
+                Some(source.title_hint.trim().to_string())
+            },
+            ..Default::default()
+        };
+        Ok(PublishJob {
+            id,
+            source_path: PathBuf::new(),
+            youtube_source: Some(source),
+            instance_name,
+            preset,
+            metadata,
+            status: JobStatus::Pending,
+            work_dir,
+            remote_video_id: None,
+            uploaded_files: HashSet::new(),
+            auto_thumbnails: Vec::new(),
+            preferred_thumbnail: None,
             has_sprite: false,
             total_size_bytes: 0,
             admin_edit_url: None,
@@ -189,6 +265,8 @@ struct InitUploadRequest {
     tags: Vec<String>,
     collection_ids: Vec<String>,
     auto_thumbnails: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferred_thumbnail: Option<String>,
     has_sprite: bool,
 }
 
@@ -228,6 +306,8 @@ struct PresignResponse {
 struct CompleteUploadRequest {
     size_bytes: u64,
     auto_thumbnails: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferred_thumbnail: Option<String>,
     has_sprite: bool,
 }
 
@@ -368,11 +448,13 @@ impl SkaliClient {
     }
 }
 
-/// Executes (or resumes) a single `PublishJob`: probe -> encode (skipped if already encoded)
-/// -> init upload (skipped if resuming) -> parallel batched presigned PUTs -> complete -> cleanup.
+/// Executes (or resumes) a single `PublishJob`: optional YouTube download -> probe
+/// -> encode (skipped if already encoded) -> init upload (skipped if resuming)
+/// -> parallel batched presigned PUTs -> complete -> cleanup.
 pub async fn run_publish_job<F>(
     job: &mut PublishJob,
     bins: &FfmpegBins,
+    ytdlp: Option<&YtdlpBin>,
     instance: &InstanceConfig,
     hw_pref: HwAccelPreference,
     concurrency: usize,
@@ -382,6 +464,44 @@ where
     F: FnMut(PublishEvent),
 {
     let job_id = job.id.clone();
+
+    // Step 0: If this is a YouTube import job and source isn't downloaded yet, fetch via yt-dlp
+    if let Some(yt_src) = job.youtube_source.clone()
+        && (job.source_path.as_os_str().is_empty() || !job.source_path.exists())
+    {
+        let ytdlp_bin = ytdlp.context(
+            "yt-dlp not found. Install yt-dlp or download it from Settings before importing from YouTube.",
+        )?;
+        job.status = JobStatus::Downloading;
+        let source_dir = job.work_dir.join("_source");
+        let dl = download_youtube_video(ytdlp_bin, bins, &yt_src, &source_dir, |p| {
+            on_event(PublishEvent::DownloadProgress {
+                job_id: job_id.clone(),
+                percent: p.percent,
+                speed: p.speed,
+                stage: p.stage,
+            });
+        })
+        .await?;
+
+        job.source_path = dl.video_path;
+        if let Some(yt) = job.youtube_source.as_mut()
+            && dl.is_unlisted
+        {
+            yt.was_unlisted = true;
+        }
+        merge_import_metadata(&mut job.metadata, dl.metadata);
+
+        // Convert YouTube cover thumbnail to WebP so it becomes the default Skali cover
+        if let Some(thumb_src) = dl.thumbnail_path {
+            let dest_thumb = job.work_dir.join("thumbs").join("cover.webp");
+            if let Err(err) = convert_thumbnail_to_webp(bins, &thumb_src, &dest_thumb).await {
+                tracing::warn!("Could not convert YouTube thumbnail: {err}");
+            } else {
+                job.preferred_thumbnail = Some("thumbs/cover.webp".to_string());
+            }
+        }
+    }
 
     let probe: MediaProbe = probe_media(bins, &job.source_path)?;
     let default_title = job
@@ -415,6 +535,15 @@ where
             HwAccelPreference::Auto => *detect_hw_encoders(bins).first().unwrap_or(&HwEncoder::Cpu),
         };
         let plan = EncodePlan::from_probe(&probe, job.preset, encoder);
+        tracing::info!(
+            job_id = %job_id,
+            title = %title,
+            encoder = %plan.encoder.label(),
+            renditions = plan.renditions.len(),
+            src_w = probe.width,
+            src_h = probe.height,
+            "Starting HLS encoding"
+        );
         let enc_out =
             encode_video_package(bins, &job.source_path, &job.work_dir, &probe, &plan, |p| {
                 on_event(PublishEvent::EncodeProgress {
@@ -468,6 +597,7 @@ where
                 tags: job.metadata.tags.clone(),
                 collection_ids: job.metadata.collection_ids.clone(),
                 auto_thumbnails: job.auto_thumbnails.clone(),
+                preferred_thumbnail: job.preferred_thumbnail.clone(),
                 has_sprite: job.has_sprite,
             };
             let init_res = client.init_upload(&init_req).await?;
@@ -557,6 +687,7 @@ where
             &CompleteUploadRequest {
                 size_bytes: total_bytes,
                 auto_thumbnails: job.auto_thumbnails.clone(),
+                preferred_thumbnail: job.preferred_thumbnail.clone(),
                 has_sprite: job.has_sprite,
             },
         )
@@ -565,8 +696,22 @@ where
     job.status = JobStatus::Completed;
     job.admin_edit_url = Some(complete.admin_edit_url.clone());
     job.last_error = None;
+    tracing::info!(
+        job_id = %job_id,
+        video_id = %video_id,
+        total_bytes = total_bytes,
+        "Upload completed cleanly"
+    );
 
-    // Clean temporary encoded files once confirmed in R2
+    // Record YouTube ID in persistent history so repeated channel scans know it's done
+    if let Some(yt_src) = &job.youtube_source
+        && let Ok(mut hist) = YoutubeHistory::load()
+    {
+        hist.mark_imported(&yt_src.video_id, &video_id);
+        let _ = hist.save();
+    }
+
+    // Clean temporary downloaded & encoded files once confirmed in R2
     let _ = fs::remove_dir_all(&job.work_dir);
 
     on_event(PublishEvent::Completed {
@@ -578,22 +723,54 @@ where
     Ok(complete.admin_edit_url)
 }
 
+fn merge_import_metadata(target: &mut ImportMetadata, extracted: ImportMetadata) {
+    if extracted.title.is_some() {
+        target.title = extracted.title;
+    }
+    if target
+        .description
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+        && extracted.description.is_some()
+    {
+        target.description = extracted.description;
+    }
+    if target.recorded_at.is_none() && extracted.recorded_at.is_some() {
+        target.recorded_at = extracted.recorded_at;
+    }
+    if target.tags.is_empty() && !extracted.tags.is_empty() {
+        target.tags = extracted.tags;
+    }
+    if target.chapters.is_empty() && !extracted.chapters.is_empty() {
+        target.chapters = extracted.chapters;
+    }
+}
+
 fn list_package_files(work_dir: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(work_dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if !entry.file_type().is_file() {
+    // Only collect the 3 uploadable package subdirs (excludes `_source/` staging files)
+    for subdir in ["hls", "thumbs", "sprite"] {
+        let dir = work_dir.join(subdir);
+        if !dir.exists() {
             continue;
         }
-        let abs = entry.path().to_path_buf();
-        let rel = abs
-            .strip_prefix(work_dir)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let size = entry.metadata()?.len();
-        files.push((rel, abs, size));
+        for entry in walkdir::WalkDir::new(&dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let abs = entry.path().to_path_buf();
+            let rel = abs
+                .strip_prefix(work_dir)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let size = entry.metadata()?.len();
+            files.push((rel, abs, size));
+        }
     }
     // Upload playlists last so segments exist before master.m3u8 appears
     files.sort_by_key(|(rel, _, _)| (rel.ends_with(".m3u8"), rel.clone()));
@@ -612,6 +789,7 @@ mod tests {
         q.jobs.push(PublishJob {
             id: "job-1".into(),
             source_path: PathBuf::from("/tmp/demo.mp4"),
+            youtube_source: None,
             instance_name: "prod".into(),
             preset: EncodePreset::Auto4k,
             metadata: ImportMetadata::default(),
@@ -620,6 +798,7 @@ mod tests {
             remote_video_id: Some("vid123".into()),
             uploaded_files: HashSet::from(["hls/v0/seg_00001.m4s".into()]),
             auto_thumbnails: vec!["thumbs/auto_0.webp".into()],
+            preferred_thumbnail: Some("thumbs/cover.webp".into()),
             has_sprite: true,
             total_size_bytes: 4096,
             admin_edit_url: None,

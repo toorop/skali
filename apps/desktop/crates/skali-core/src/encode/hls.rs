@@ -292,6 +292,7 @@ where
     ]);
 
     cmd.current_dir(hls_dir)
+        .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 

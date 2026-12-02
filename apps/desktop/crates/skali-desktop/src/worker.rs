@@ -5,6 +5,7 @@ use iced::stream;
 use skali_core::config::InstanceConfig;
 use skali_core::encode::HwAccelPreference;
 use skali_core::ffmpeg::{DownloadProgress, FfmpegBins, download_managed_ffmpeg};
+use skali_core::import::{YtdlpBin, download_managed_ytdlp};
 use skali_core::upload::{PublishEvent, PublishJob, run_publish_job};
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,7 @@ pub enum WorkerEvent {
 pub fn run_job_stream(
     mut job: PublishJob,
     bins: FfmpegBins,
+    ytdlp: Option<YtdlpBin>,
     instance: InstanceConfig,
     hw_pref: HwAccelPreference,
     concurrency: usize,
@@ -25,9 +27,17 @@ pub fn run_job_stream(
         64,
         move |mut sender: mpsc::Sender<WorkerEvent>| async move {
             let job_id = job.id.clone();
-            let res = run_publish_job(&mut job, &bins, &instance, hw_pref, concurrency, |ev| {
-                let _ = sender.try_send(WorkerEvent::Publish(ev));
-            })
+            let res = run_publish_job(
+                &mut job,
+                &bins,
+                ytdlp.as_ref(),
+                &instance,
+                hw_pref,
+                concurrency,
+                |ev| {
+                    let _ = sender.try_send(WorkerEvent::Publish(ev));
+                },
+            )
             .await;
 
             if let Err(err) = res {
@@ -61,6 +71,26 @@ pub fn download_ffmpeg_stream() -> impl Stream<Item = FfmpegDownloadEvent> {
             .await
             .map_err(|e| e.to_string());
             let _ = sender.send(FfmpegDownloadEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum YtdlpDownloadEvent {
+    Progress(DownloadProgress),
+    Done(Result<YtdlpBin, String>),
+}
+
+pub fn download_ytdlp_stream() -> impl Stream<Item = YtdlpDownloadEvent> {
+    stream::channel(
+        32,
+        move |mut sender: mpsc::Sender<YtdlpDownloadEvent>| async move {
+            let res = download_managed_ytdlp(|p| {
+                let _ = sender.try_send(YtdlpDownloadEvent::Progress(p));
+            })
+            .await
+            .map_err(|e| e.to_string());
+            let _ = sender.send(YtdlpDownloadEvent::Done(res)).await;
         },
     )
 }

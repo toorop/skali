@@ -1,29 +1,39 @@
 mod i18n;
+mod logging;
 mod worker;
 
 use iced::widget::{
-    Space, button, column, container, pick_list, progress_bar, row, rule, scrollable, text,
-    text_input,
+    Space, button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable,
+    text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, window,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use skali_core::config::{AppConfig, InstanceConfig, Language};
 use skali_core::encode::{EncodePreset, HwAccelPreference};
 use skali_core::ffmpeg::{FfmpegBins, HwEncoder, detect_hw_encoders, locate_ffmpeg};
-use skali_core::import::ImportMetadata;
+use skali_core::import::{
+    ImportMetadata, YoutubeCatalog, YoutubeCookieSource, YoutubeHistory, YoutubeJobSource,
+    YtdlpBin, fetch_youtube_catalog, locate_ytdlp,
+};
 use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
 
 use crate::i18n::strings;
-use crate::worker::{FfmpegDownloadEvent, WorkerEvent, download_ffmpeg_stream, run_job_stream};
+use crate::worker::{
+    FfmpegDownloadEvent, WorkerEvent, YtdlpDownloadEvent, download_ffmpeg_stream,
+    download_ytdlp_stream, run_job_stream,
+};
 
 pub fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let initial_cfg = AppConfig::load().unwrap_or_default();
+    logging::init(
+        initial_cfg.debug_log_to_file,
+        AppConfig::log_file_path().ok(),
+    );
+    tracing::info!("Starting Skali desktop");
 
     iced::application(App::boot, App::update, App::view)
         .title(App::title)
@@ -40,8 +50,36 @@ pub fn main() -> iced::Result {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Publish,
+    YouTube,
     Instances,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserCookieOption {
+    None,
+    Firefox,
+}
+
+impl BrowserCookieOption {
+    const ALL: &'static [BrowserCookieOption] =
+        &[BrowserCookieOption::None, BrowserCookieOption::Firefox];
+
+    fn to_cookie_source(self) -> YoutubeCookieSource {
+        match self {
+            BrowserCookieOption::None => YoutubeCookieSource::None,
+            BrowserCookieOption::Firefox => YoutubeCookieSource::Browser("firefox".to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for BrowserCookieOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BrowserCookieOption::None => f.write_str("None / Public"),
+            BrowserCookieOption::Firefox => f.write_str("Firefox"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,14 +106,28 @@ struct App {
     queue: PublishQueue,
     progress: HashMap<String, JobProgressUi>,
     running_job_id: Option<String>,
+    running_job_handle: Option<iced::task::Handle>,
     hovering_file: bool,
 
-    // FFmpeg state
+    // FFmpeg & yt-dlp state
     ffmpeg_bins: Option<FfmpegBins>,
     hw_encoders: Vec<HwEncoder>,
     ffmpeg_downloading: bool,
     ffmpeg_download_status: String,
     custom_ffmpeg_input: String,
+
+    ytdlp_bin: Option<YtdlpBin>,
+    ytdlp_downloading: bool,
+    ytdlp_download_status: String,
+    custom_ytdlp_input: String,
+
+    // YouTube import state
+    yt_url_input: String,
+    yt_cookie_opt: BrowserCookieOption,
+    yt_analyzing: bool,
+    yt_error: Option<String>,
+    yt_catalog: Option<YoutubeCatalog>,
+    yt_selected_ids: HashSet<String>,
 
     // Instance form
     inst_name: String,
@@ -96,6 +148,7 @@ enum Message {
     SelectActiveInstance(String),
     SelectDefaultPreset(PresetOption),
     StartQueue,
+    CancelJob(String),
     RetryJob(String),
     RemoveJob(String),
     ClearCompleted,
@@ -112,19 +165,47 @@ enum Message {
     TestInstance(String),
     InstanceTestResult(Result<String, String>),
 
-    // Settings / FFmpeg
+    // Settings / FFmpeg / yt-dlp
     SelectHwPref(HwAccelPreference),
     CustomFfmpegChanged(String),
+    CustomYtdlpChanged(String),
     SaveSettings,
     RedetectFfmpeg,
     StartFfmpegDownload,
     FfmpegDownload(FfmpegDownloadEvent),
+    RedetectYtdlp,
+    StartYtdlpDownload,
+    YtdlpDownload(YtdlpDownloadEvent),
+    ToggleDebugLog(bool),
+    OpenLogsFolder,
+    ClearLogFile,
+
+    // YouTube import
+    YtUrlChanged(String),
+    YtCookieSelected(BrowserCookieOption),
+    AnalyzeYoutube,
+    YoutubeCatalogLoaded(Result<YoutubeCatalog, String>),
+    ToggleYoutubeSelection(String, bool),
+    SelectAllYoutube,
+    SelectNoneYoutube,
+    ImportSelectedYoutube,
 }
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
         let config = AppConfig::load().unwrap_or_default();
-        let queue = PublishQueue::load().unwrap_or_default();
+        let mut queue = PublishQueue::load().unwrap_or_default();
+        // Reset any jobs left in-flight from an abrupt previous exit so they don't look stuck
+        let mut queue_dirty = false;
+        for job in &mut queue.jobs {
+            if matches!(job.status, JobStatus::Downloading | JobStatus::Encoding) {
+                job.status = JobStatus::Pending;
+                queue_dirty = true;
+            }
+        }
+        if queue_dirty {
+            let _ = queue.save();
+        }
         let ffmpeg_bins = locate_ffmpeg(&config);
         let hw_encoders = ffmpeg_bins
             .as_ref()
@@ -135,6 +216,12 @@ impl App {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let ytdlp_bin = locate_ytdlp(&config);
+        let custom_ytdlp_input = config
+            .custom_ytdlp_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
 
         let app = Self {
             tab: Tab::Publish,
@@ -142,12 +229,23 @@ impl App {
             queue,
             progress: HashMap::new(),
             running_job_id: None,
+            running_job_handle: None,
             hovering_file: false,
             ffmpeg_bins,
             hw_encoders,
             ffmpeg_downloading: false,
             ffmpeg_download_status: String::new(),
             custom_ffmpeg_input,
+            ytdlp_bin,
+            ytdlp_downloading: false,
+            ytdlp_download_status: String::new(),
+            custom_ytdlp_input,
+            yt_url_input: String::new(),
+            yt_cookie_opt: BrowserCookieOption::None,
+            yt_analyzing: false,
+            yt_error: None,
+            yt_catalog: None,
+            yt_selected_ids: HashSet::new(),
             inst_name: String::new(),
             inst_url: String::new(),
             inst_key: String::new(),
@@ -212,11 +310,12 @@ impl App {
             return Task::none();
         };
 
-        let next_idx = self
-            .queue
-            .jobs
-            .iter()
-            .position(|j| j.status == JobStatus::Pending || j.status == JobStatus::Uploading);
+        let next_idx = self.queue.jobs.iter().position(|j| {
+            matches!(
+                j.status,
+                JobStatus::Pending | JobStatus::Downloading | JobStatus::Uploading
+            )
+        });
 
         let Some(idx) = next_idx else {
             return Task::none();
@@ -235,19 +334,29 @@ impl App {
         };
 
         self.running_job_id = Some(job.id.clone());
-        self.queue.jobs[idx].status = JobStatus::Encoding;
+        self.queue.jobs[idx].status = if job.youtube_source.is_some()
+            && (job.source_path.as_os_str().is_empty() || !job.source_path.exists())
+        {
+            JobStatus::Downloading
+        } else {
+            JobStatus::Encoding
+        };
         let _ = self.queue.save();
 
-        Task::run(
+        let (task, handle) = Task::run(
             run_job_stream(
                 job,
                 bins,
+                self.ytdlp_bin.clone(),
                 inst,
                 self.config.hw_accel,
                 self.config.upload_concurrency,
             ),
             Message::Worker,
         )
+        .abortable();
+        self.running_job_handle = Some(handle.abort_on_drop());
+        task
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -309,6 +418,21 @@ impl App {
                 Task::none()
             }
             Message::StartQueue => self.launch_next_pending_job(),
+            Message::CancelJob(job_id) => {
+                if self.running_job_id.as_deref() == Some(&job_id) {
+                    if let Some(handle) = self.running_job_handle.take() {
+                        handle.abort();
+                    }
+                    self.running_job_id = None;
+                }
+                self.progress.remove(&job_id);
+                if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
+                    let _ = std::fs::remove_dir_all(&job.work_dir);
+                }
+                self.queue.jobs.retain(|j| j.id != job_id);
+                let _ = self.queue.save();
+                Task::none()
+            }
             Message::RetryJob(job_id) => {
                 if let Some(j) = self.queue.jobs.iter_mut().find(|j| j.id == job_id) {
                     j.status = JobStatus::Pending;
@@ -319,6 +443,9 @@ impl App {
             }
             Message::RemoveJob(job_id) => {
                 if self.running_job_id.as_deref() != Some(&job_id) {
+                    if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
+                        let _ = std::fs::remove_dir_all(&job.work_dir);
+                    }
                     self.queue.jobs.retain(|j| j.id != job_id);
                     let _ = self.queue.save();
                 }
@@ -336,21 +463,7 @@ impl App {
             Message::Worker(ev) => match ev {
                 WorkerEvent::Publish(pe) => {
                     match pe {
-                        PublishEvent::Probed {
-                            job_id,
-                            width,
-                            height,
-                            ..
-                        } => {
-                            self.progress.insert(
-                                job_id,
-                                JobProgressUi {
-                                    percent: 2.0,
-                                    detail: format!("{width}x{height}"),
-                                },
-                            );
-                        }
-                        PublishEvent::EncodeProgress {
+                        PublishEvent::DownloadProgress {
                             job_id,
                             percent,
                             speed,
@@ -360,8 +473,55 @@ impl App {
                             self.progress.insert(
                                 job_id,
                                 JobProgressUi {
-                                    percent: percent * 0.65,
-                                    detail: format!("{stage} — {percent:.0}%{sp}"),
+                                    percent: percent.clamp(0.0, 100.0),
+                                    detail: format!("[1/3] {stage} — {percent:.0}%{sp}"),
+                                },
+                            );
+                        }
+                        PublishEvent::Probed {
+                            job_id,
+                            title,
+                            width,
+                            height,
+                            ..
+                        } => {
+                            let mut is_yt = false;
+                            if let Some(slot) = self.queue.jobs.iter_mut().find(|j| j.id == job_id)
+                            {
+                                if slot.metadata.title.is_none() {
+                                    slot.metadata.title = Some(title);
+                                }
+                                slot.status = JobStatus::Encoding;
+                                is_yt = slot.youtube_source.is_some();
+                            }
+                            let step = if is_yt { "[2/3]" } else { "[1/2]" };
+                            self.progress.insert(
+                                job_id,
+                                JobProgressUi {
+                                    percent: 2.0,
+                                    detail: format!("{step} {width}x{height}"),
+                                },
+                            );
+                        }
+                        PublishEvent::EncodeProgress {
+                            job_id,
+                            percent,
+                            speed,
+                            stage,
+                        } => {
+                            let is_yt = self
+                                .queue
+                                .jobs
+                                .iter()
+                                .find(|j| j.id == job_id)
+                                .is_some_and(|j| j.youtube_source.is_some());
+                            let step = if is_yt { "[2/3]" } else { "[1/2]" };
+                            let sp = speed.map(|s| format!(" ({s})")).unwrap_or_default();
+                            self.progress.insert(
+                                job_id,
+                                JobProgressUi {
+                                    percent: percent.clamp(0.0, 100.0),
+                                    detail: format!("{step} {stage} — {percent:.0}%{sp}"),
                                 },
                             );
                         }
@@ -371,16 +531,26 @@ impl App {
                             total_files,
                             ..
                         } => {
+                            let is_yt = self
+                                .queue
+                                .jobs
+                                .iter()
+                                .find(|j| j.id == job_id)
+                                .is_some_and(|j| j.youtube_source.is_some());
+                            let step = if is_yt { "[3/3]" } else { "[2/2]" };
                             let ratio = if total_files > 0 {
                                 uploaded_files as f32 / total_files as f32
                             } else {
                                 1.0
                             };
+                            let pct = (ratio * 100.0).clamp(0.0, 100.0);
                             self.progress.insert(
                                 job_id,
                                 JobProgressUi {
-                                    percent: 65.0 + ratio * 35.0,
-                                    detail: format!("Upload {uploaded_files}/{total_files}"),
+                                    percent: pct,
+                                    detail: format!(
+                                        "{step} Upload {uploaded_files}/{total_files} ({pct:.0}%)"
+                                    ),
                                 },
                             );
                         }
@@ -412,6 +582,7 @@ impl App {
                     }
                     let _ = self.queue.save();
                     self.running_job_id = None;
+                    self.running_job_handle = None;
                     self.launch_next_pending_job()
                 }
             },
@@ -500,12 +671,22 @@ impl App {
                 self.custom_ffmpeg_input = v;
                 Task::none()
             }
+            Message::CustomYtdlpChanged(v) => {
+                self.custom_ytdlp_input = v;
+                Task::none()
+            }
             Message::SaveSettings => {
                 let trimmed = self.custom_ffmpeg_input.trim();
                 self.config.custom_ffmpeg_path = if trimmed.is_empty() {
                     None
                 } else {
                     Some(PathBuf::from(trimmed))
+                };
+                let yt_trimmed = self.custom_ytdlp_input.trim();
+                self.config.custom_ytdlp_path = if yt_trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(yt_trimmed))
                 };
                 let _ = self.config.save();
                 self.ffmpeg_bins = locate_ffmpeg(&self.config);
@@ -514,6 +695,7 @@ impl App {
                     .as_ref()
                     .map(detect_hw_encoders)
                     .unwrap_or_else(|| vec![HwEncoder::Cpu]);
+                self.ytdlp_bin = locate_ytdlp(&self.config);
                 Task::none()
             }
             Message::RedetectFfmpeg => {
@@ -560,6 +742,183 @@ impl App {
                 }
                 Task::none()
             }
+            Message::RedetectYtdlp => {
+                self.ytdlp_bin = locate_ytdlp(&self.config);
+                Task::none()
+            }
+            Message::StartYtdlpDownload => {
+                if self.ytdlp_downloading {
+                    return Task::none();
+                }
+                self.ytdlp_downloading = true;
+                self.ytdlp_download_status = "Starting download…".to_string();
+                Task::run(download_ytdlp_stream(), Message::YtdlpDownload)
+            }
+            Message::YtdlpDownload(ev) => {
+                match ev {
+                    YtdlpDownloadEvent::Progress(p) => {
+                        self.ytdlp_download_status = if let Some(total) = p.total_bytes {
+                            let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
+                            format!("{} — {:.0}%", p.stage, pct)
+                        } else {
+                            p.stage
+                        };
+                    }
+                    YtdlpDownloadEvent::Done(res) => {
+                        self.ytdlp_downloading = false;
+                        match res {
+                            Ok(bin) => {
+                                self.ytdlp_download_status =
+                                    format!("yt-dlp {} ready", bin.version);
+                                self.ytdlp_bin = Some(bin);
+                            }
+                            Err(err) => {
+                                self.ytdlp_download_status = format!("Error: {err}");
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleDebugLog(enabled) => {
+                self.config.debug_log_to_file = enabled;
+                let _ = self.config.save();
+                logging::set_file_logging(enabled);
+                Task::none()
+            }
+            Message::OpenLogsFolder => {
+                if let Ok(dir) = AppConfig::log_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = open::that(dir);
+                }
+                Task::none()
+            }
+            Message::ClearLogFile => {
+                if let Ok(path) = AppConfig::log_file_path() {
+                    let _ = std::fs::write(&path, b"");
+                }
+                Task::none()
+            }
+
+            // YouTube import
+            Message::YtUrlChanged(v) => {
+                self.yt_url_input = v;
+                Task::none()
+            }
+            Message::YtCookieSelected(opt) => {
+                self.yt_cookie_opt = opt;
+                Task::none()
+            }
+            Message::AnalyzeYoutube => {
+                if self.yt_analyzing {
+                    return Task::none();
+                }
+                let Some(ytdlp) = self.ytdlp_bin.clone() else {
+                    self.yt_error = Some("yt-dlp not found".to_string());
+                    return Task::none();
+                };
+                let url = self.yt_url_input.trim().to_string();
+                if url.is_empty() {
+                    return Task::none();
+                }
+                let cookies = self.yt_cookie_opt.to_cookie_source();
+                self.yt_analyzing = true;
+                self.yt_error = None;
+                self.yt_catalog = None;
+                self.yt_selected_ids.clear();
+
+                Task::perform(
+                    async move {
+                        let history = YoutubeHistory::load().unwrap_or_default();
+                        fetch_youtube_catalog(&ytdlp, &url, &cookies, &history)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::YoutubeCatalogLoaded,
+                )
+            }
+            Message::YoutubeCatalogLoaded(res) => {
+                self.yt_analyzing = false;
+                match res {
+                    Ok(cat) => {
+                        self.yt_selected_ids.clear();
+                        // Auto-select single video if not yet imported; keep multi-video lists unselected
+                        if cat.items.len() == 1 && !cat.items[0].already_imported {
+                            self.yt_selected_ids.insert(cat.items[0].id.clone());
+                        }
+                        self.yt_catalog = Some(cat);
+                    }
+                    Err(err) => {
+                        self.yt_error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleYoutubeSelection(id, checked) => {
+                if checked {
+                    self.yt_selected_ids.insert(id);
+                } else {
+                    self.yt_selected_ids.remove(&id);
+                }
+                Task::none()
+            }
+            Message::SelectAllYoutube => {
+                if let Some(cat) = &self.yt_catalog {
+                    self.yt_selected_ids = cat
+                        .items
+                        .iter()
+                        .filter(|i| !i.already_imported)
+                        .map(|i| i.id.clone())
+                        .collect();
+                }
+                Task::none()
+            }
+            Message::SelectNoneYoutube => {
+                self.yt_selected_ids.clear();
+                Task::none()
+            }
+            Message::ImportSelectedYoutube => {
+                let Some(inst_name) = self.config.active_instance_config().map(|i| i.name.clone())
+                else {
+                    return Task::none();
+                };
+                let Some(cat) = &self.yt_catalog else {
+                    return Task::none();
+                };
+                let cookies = self.yt_cookie_opt.to_cookie_source();
+                let mut added = 0;
+
+                for item in &cat.items {
+                    if !self.yt_selected_ids.contains(&item.id) {
+                        continue;
+                    }
+                    let was_unlisted = item
+                        .availability
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case("unlisted"));
+                    if let Ok(job) = PublishQueue::new_youtube_job(
+                        YoutubeJobSource {
+                            video_id: item.id.clone(),
+                            url: item.url.clone(),
+                            title_hint: item.title.clone(),
+                            cookies: cookies.clone(),
+                            was_unlisted,
+                        },
+                        inst_name.clone(),
+                        self.config.default_preset,
+                    ) {
+                        self.queue.jobs.push(job);
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    let _ = self.queue.save();
+                    self.yt_selected_ids.clear();
+                    self.tab = Tab::Publish;
+                    return self.launch_next_pending_job();
+                }
+                Task::none()
+            }
         }
     }
 
@@ -573,6 +932,7 @@ impl App {
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 Space::new().width(20),
                 tab_btn(s.tab_publish, self.tab == Tab::Publish, Tab::Publish),
+                tab_btn(s.tab_youtube, self.tab == Tab::YouTube, Tab::YouTube),
                 tab_btn(s.tab_instances, self.tab == Tab::Instances, Tab::Instances),
                 tab_btn(s.tab_settings, self.tab == Tab::Settings, Tab::Settings),
                 Space::new().width(Length::Fill),
@@ -596,6 +956,7 @@ impl App {
 
         let body: Element<'_, Message> = match self.tab {
             Tab::Publish => self.view_publish(),
+            Tab::YouTube => self.view_youtube(),
             Tab::Instances => self.view_instances(),
             Tab::Settings => self.view_settings(),
         };
@@ -618,10 +979,31 @@ impl App {
         let mut content = column![].spacing(14);
 
         if self.config.instances.is_empty() {
-            content = content.push(banner_text(s.no_instance_warn));
+            content = content.push(action_banner(
+                s.tab_instances,
+                s.no_instance_warn,
+                s.no_instance_cta,
+                "",
+                Some(Message::SwitchTab(Tab::Instances)),
+            ));
         }
         if self.ffmpeg_bins.is_none() {
-            content = content.push(banner_text(s.no_ffmpeg_warn));
+            content = content.push(action_banner(
+                s.no_ffmpeg_title,
+                s.no_ffmpeg_warn,
+                s.no_ffmpeg_cta,
+                &self.ffmpeg_download_status,
+                (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload),
+            ));
+        }
+        if self.ytdlp_bin.is_none() {
+            content = content.push(action_banner(
+                s.no_ytdlp_title,
+                s.no_ytdlp_warn,
+                s.no_ytdlp_cta,
+                &self.ytdlp_download_status,
+                (!self.ytdlp_downloading).then_some(Message::StartYtdlpDownload),
+            ));
         }
 
         let instance_names: Vec<String> = self
@@ -638,11 +1020,12 @@ impl App {
             PresetOption(EncodePreset::Eco, lang),
         ];
 
-        let has_runnable = self
-            .queue
-            .jobs
-            .iter()
-            .any(|j| j.status == JobStatus::Pending || j.status == JobStatus::Uploading);
+        let has_runnable = self.queue.jobs.iter().any(|j| {
+            matches!(
+                j.status,
+                JobStatus::Pending | JobStatus::Downloading | JobStatus::Uploading
+            )
+        });
         let has_completed = self
             .queue
             .jobs
@@ -742,11 +1125,7 @@ impl App {
 
         let mut list = column![].spacing(8);
         for job in &self.queue.jobs {
-            let file_name = job
-                .source_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("video");
+            let file_name = job.display_name();
             let prog = self.progress.get(&job.id);
 
             let (status_text, badge_fg, badge_bg) = match job.status {
@@ -755,7 +1134,7 @@ impl App {
                     Color::from_rgb8(0xA1, 0xA8, 0xB8),
                     Color::from_rgb8(0x1E, 0x22, 0x2C),
                 ),
-                JobStatus::Encoding | JobStatus::Uploading => (
+                JobStatus::Downloading | JobStatus::Encoding | JobStatus::Uploading => (
                     prog.map(|p| p.detail.clone())
                         .unwrap_or_else(|| "…".to_string()),
                     Color::from_rgb8(0x93, 0xC5, 0xFD),
@@ -779,7 +1158,7 @@ impl App {
 
             let pct = match job.status {
                 JobStatus::Completed => 100.0,
-                JobStatus::Encoding | JobStatus::Uploading => {
+                JobStatus::Downloading | JobStatus::Encoding | JobStatus::Uploading => {
                     prog.map(|p| p.percent).unwrap_or(5.0)
                 }
                 _ => 0.0,
@@ -802,7 +1181,14 @@ impl App {
                         .style(secondary_btn),
                 );
             }
-            if self.running_job_id.as_deref() != Some(&job.id) {
+            if self.running_job_id.as_deref() == Some(&job.id) {
+                actions = actions.push(
+                    button(text(s.cancel).size(11))
+                        .on_press(Message::CancelJob(job.id.clone()))
+                        .padding([5, 10])
+                        .style(danger_btn),
+                );
+            } else {
                 actions = actions.push(
                     button(text(s.remove).size(11))
                         .on_press(Message::RemoveJob(job.id.clone()))
@@ -823,39 +1209,304 @@ impl App {
                     ..Default::default()
                 });
 
-            let card = container(
-                column![
-                    row![
-                        column![
-                            text(file_name)
-                                .size(13)
-                                .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
-                            row![
-                                text(&job.instance_name)
-                                    .size(11)
-                                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                                status_pill,
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
+            let mut card_col = column![
+                row![
+                    column![
+                        text(file_name)
+                            .size(13)
+                            .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
+                        row![
+                            text(&job.instance_name)
+                                .size(11)
+                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                            status_pill,
                         ]
-                        .spacing(5),
-                        Space::new().width(Length::Fill),
-                        actions,
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     ]
-                    .align_y(Alignment::Center),
-                    progress_bar(0.0..=100.0, pct).girth(4),
+                    .spacing(5),
+                    Space::new().width(Length::Fill),
+                    actions,
                 ]
-                .spacing(9),
-            )
-            .padding([12, 14])
-            .width(Length::Fill)
-            .style(surface_box);
+                .align_y(Alignment::Center),
+                progress_bar(0.0..=100.0, pct).girth(4),
+            ]
+            .spacing(9);
+
+            if job.status == JobStatus::Completed
+                && let Some(yt) = &job.youtube_source
+                && yt.was_unlisted
+            {
+                let studio_url = format!("https://studio.youtube.com/video/{}/edit", yt.video_id);
+                card_col = card_col.push(
+                    container(
+                        row![
+                            text(s.yt_unlisted_reminder)
+                                .size(11)
+                                .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                            Space::new().width(Length::Fill),
+                            button(text(s.yt_open_studio).size(11))
+                                .on_press(Message::OpenUrl(studio_url))
+                                .padding([4, 10])
+                                .style(secondary_btn),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([7, 10])
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x24, 0x1E, 0x12))),
+                        border: Border {
+                            color: Color::from_rgb8(0x5A, 0x45, 0x1A),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+
+            let card = container(card_col)
+                .padding([12, 14])
+                .width(Length::Fill)
+                .style(surface_box);
 
             list = list.push(card);
         }
 
         content = content.push(scrollable(list).height(Length::Fill));
+        content.into()
+    }
+
+    fn view_youtube(&self) -> Element<'_, Message> {
+        let s = strings(self.config.language);
+        let mut content = column![].spacing(12);
+
+        if self.config.instances.is_empty() {
+            content = content.push(action_banner(
+                s.tab_instances,
+                s.no_instance_warn,
+                s.no_instance_cta,
+                "",
+                Some(Message::SwitchTab(Tab::Instances)),
+            ));
+        }
+        if self.ffmpeg_bins.is_none() {
+            content = content.push(action_banner(
+                s.no_ffmpeg_title,
+                s.no_ffmpeg_warn,
+                s.no_ffmpeg_cta,
+                &self.ffmpeg_download_status,
+                (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload),
+            ));
+        }
+        if self.ytdlp_bin.is_none() {
+            content = content.push(action_banner(
+                s.no_ytdlp_title,
+                s.no_ytdlp_warn,
+                s.no_ytdlp_cta,
+                &self.ytdlp_download_status,
+                (!self.ytdlp_downloading).then_some(Message::StartYtdlpDownload),
+            ));
+        }
+
+        let can_analyze =
+            !self.yt_analyzing && self.ytdlp_bin.is_some() && !self.yt_url_input.trim().is_empty();
+
+        let search_card = container(
+            column![
+                row![
+                    text_input(s.yt_url_placeholder, &self.yt_url_input)
+                        .on_input(Message::YtUrlChanged)
+                        .on_submit(Message::AnalyzeYoutube)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(clean_input),
+                    button(
+                        text(if self.yt_analyzing {
+                            s.yt_analyzing
+                        } else {
+                            s.yt_analyze
+                        })
+                        .size(12)
+                    )
+                    .on_press_maybe(can_analyze.then_some(Message::AnalyzeYoutube))
+                    .padding([8, 14])
+                    .style(primary_btn),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    text(format!("{}:", s.yt_cookies_label))
+                        .size(11)
+                        .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                    pick_list(
+                        BrowserCookieOption::ALL,
+                        Some(self.yt_cookie_opt),
+                        Message::YtCookieSelected
+                    )
+                    .text_size(12)
+                    .padding([5, 10])
+                    .style(clean_pick_list),
+                    text(s.yt_cookies_hint)
+                        .size(11)
+                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(surface_box);
+
+        content = content.push(search_card);
+
+        if let Some(err) = &self.yt_error {
+            content = content.push(
+                container(text(err).size(12).color(Color::from_rgb8(0xFC, 0xA5, 0xA5)))
+                    .padding([10, 14])
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x2B, 0x14, 0x17))),
+                        border: Border {
+                            color: Color::from_rgb8(0x6B, 0x24, 0x2C),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+
+        if let Some(cat) = &self.yt_catalog
+            && !cat.items.is_empty()
+        {
+            let selected_count = self.yt_selected_ids.len();
+            let count_summary = match self.config.language {
+                Language::Fr => format!(
+                    "{} vidéo(s) · {} sélectionnée(s)",
+                    cat.items.len(),
+                    selected_count
+                ),
+                Language::En => {
+                    format!("{} video(s) · {} selected", cat.items.len(), selected_count)
+                }
+            };
+            let header_label = match &cat.source_title {
+                Some(t) => format!("{t} — {count_summary}"),
+                None => count_summary,
+            };
+            let can_import = selected_count > 0
+                && !self.config.instances.is_empty()
+                && self.ffmpeg_bins.is_some();
+
+            let bar = row![
+                text(header_label)
+                    .size(12)
+                    .color(Color::from_rgb8(0xD4, 0xD8, 0xE2)),
+                Space::new().width(Length::Fill),
+                button(text(s.yt_select_all).size(11))
+                    .on_press(Message::SelectAllYoutube)
+                    .padding([5, 10])
+                    .style(secondary_btn),
+                button(text(s.yt_select_none).size(11))
+                    .on_press(Message::SelectNoneYoutube)
+                    .padding([5, 10])
+                    .style(secondary_btn),
+                button(text(format!("{} ({})", s.yt_import_selected, selected_count)).size(12))
+                    .on_press_maybe(can_import.then_some(Message::ImportSelectedYoutube))
+                    .padding([6, 12])
+                    .style(if can_import {
+                        primary_btn
+                    } else {
+                        secondary_btn
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            content = content.push(bar);
+
+            let mut list = column![].spacing(6);
+            for item in &cat.items {
+                let checked = self.yt_selected_ids.contains(&item.id);
+                let item_id = item.id.clone();
+
+                let mut meta_parts = Vec::new();
+                if let Some(dur) = item.duration_sec {
+                    let secs = dur.round() as u64;
+                    meta_parts.push(format!("{}:{:02}", secs / 60, secs % 60));
+                }
+                if let Some(date) = &item.upload_date {
+                    meta_parts.push(date.clone());
+                }
+                if let Some(avail) = &item.availability {
+                    meta_parts.push(avail.clone());
+                }
+                meta_parts.push(item.id.clone());
+
+                let mut row_content = row![
+                    checkbox(checked)
+                        .on_toggle(move |v| Message::ToggleYoutubeSelection(item_id.clone(), v))
+                        .size(16),
+                    column![
+                        text(&item.title)
+                            .size(13)
+                            .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
+                        text(meta_parts.join(" · "))
+                            .size(11)
+                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                    ]
+                    .spacing(3),
+                    Space::new().width(Length::Fill),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+
+                if item.already_imported {
+                    row_content = row_content.push(
+                        container(
+                            text(s.yt_already_imported)
+                                .size(10)
+                                .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
+                        )
+                        .padding([2, 8])
+                        .style(|_| container::Style {
+                            background: Some(Background::Color(Color::from_rgb8(0x12, 0x2B, 0x22))),
+                            border: Border {
+                                color: Color::from_rgb8(0x1E, 0x4D, 0x3B),
+                                width: 1.0,
+                                radius: 99.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                }
+
+                let card = container(row_content)
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .style(surface_box);
+                list = list.push(card);
+            }
+
+            content = content.push(scrollable(list).height(Length::Fill));
+        } else if !self.yt_analyzing {
+            content = content.push(
+                container(
+                    text(s.yt_empty_hint)
+                        .size(12)
+                        .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .style(surface_box),
+            );
+        }
+
         content.into()
     }
 
@@ -1050,6 +1701,63 @@ impl App {
         .width(Length::Fill)
         .style(surface_box);
 
+        let ytdlp_summary = match &self.ytdlp_bin {
+            Some(b) => format!("{} ({:?}) — {}", b.version, b.source, b.path.display()),
+            None => s.ytdlp_missing.to_string(),
+        };
+
+        let ytdlp_card = container(
+            column![
+                text(s.ytdlp_section)
+                    .size(14)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                text(ytdlp_summary)
+                    .size(11)
+                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                row![
+                    button(text(s.ytdlp_download).size(12))
+                        .on_press_maybe(
+                            (!self.ytdlp_downloading).then_some(Message::StartYtdlpDownload)
+                        )
+                        .padding([6, 12])
+                        .style(if self.ytdlp_bin.is_none() {
+                            primary_btn
+                        } else {
+                            secondary_btn
+                        }),
+                    button(text(s.ffmpeg_redetect).size(12))
+                        .on_press(Message::RedetectYtdlp)
+                        .padding([6, 12])
+                        .style(secondary_btn),
+                    text(&self.ytdlp_download_status)
+                        .size(11)
+                        .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(s.custom_ytdlp_label)
+                    .size(11)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                row![
+                    text_input("/usr/bin/yt-dlp", &self.custom_ytdlp_input)
+                        .on_input(Message::CustomYtdlpChanged)
+                        .size(12)
+                        .padding([7, 10])
+                        .style(clean_input),
+                    button(text(s.save_settings).size(12))
+                        .on_press(Message::SaveSettings)
+                        .padding([7, 12])
+                        .style(secondary_btn),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(9),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(surface_box);
+
         let is_auto = self.config.hw_accel == HwAccelPreference::Auto;
         let hw_card = container(
             column![
@@ -1098,7 +1806,47 @@ impl App {
         .width(Length::Fill)
         .style(surface_box);
 
-        column![ffmpeg_card, hw_card, lang_card].spacing(12).into()
+        let log_path_display = AppConfig::log_file_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+
+        let debug_card = container(
+            column![
+                text(s.debug_section)
+                    .size(14)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                checkbox(self.config.debug_log_to_file)
+                    .label(s.debug_toggle_label)
+                    .on_toggle(Message::ToggleDebugLog)
+                    .size(16)
+                    .text_size(12),
+                text(s.debug_hint)
+                    .size(11)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                text(log_path_display)
+                    .size(11)
+                    .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                row![
+                    button(text(s.debug_open_folder).size(12))
+                        .on_press(Message::OpenLogsFolder)
+                        .padding([6, 12])
+                        .style(secondary_btn),
+                    button(text(s.debug_clear_log).size(12))
+                        .on_press(Message::ClearLogFile)
+                        .padding([6, 12])
+                        .style(secondary_btn),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(surface_box);
+
+        scrollable(column![ffmpeg_card, ytdlp_card, hw_card, debug_card, lang_card].spacing(12))
+            .height(Length::Fill)
+            .into()
     }
 }
 
@@ -1278,8 +2026,38 @@ fn navbar_box(_theme: &Theme) -> container::Style {
     }
 }
 
-fn banner_text(msg: &str) -> Element<'_, Message> {
-    container(text(msg).size(12).color(Color::from_rgb8(0xFB, 0xBF, 0x24)))
+fn action_banner<'a>(
+    title: &'a str,
+    body: &'a str,
+    cta_label: &'a str,
+    status: &'a str,
+    action: Option<Message>,
+) -> Element<'a, Message> {
+    let mut left = column![
+        text(title)
+            .size(12)
+            .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+        text(body)
+            .size(11)
+            .color(Color::from_rgb8(0xE5, 0xD3, 0xA8)),
+    ]
+    .spacing(3)
+    .width(Length::Fill);
+
+    if !status.is_empty() {
+        left = left.push(
+            text(status)
+                .size(11)
+                .color(Color::from_rgb8(0xF5, 0x9E, 0x0B)),
+        );
+    }
+
+    let cta = button(text(cta_label).size(11))
+        .on_press_maybe(action)
+        .padding([6, 12])
+        .style(primary_btn);
+
+    container(row![left, cta].spacing(14).align_y(Alignment::Center))
         .padding([10, 14])
         .width(Length::Fill)
         .style(|_| container::Style {
