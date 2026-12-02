@@ -4,7 +4,7 @@ mod worker;
 
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable,
-    svg, text, text_input,
+    svg, text, text_input, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, window,
@@ -1024,7 +1024,12 @@ impl App {
             .iter()
             .map(|i| i.name.clone())
             .collect();
-        let active_name = self.config.active_instance_config().map(|i| i.name.clone());
+        let active_instance = self.config.active_instance_config();
+        let active_name = active_instance.map(|i| i.name.clone());
+        let target_tip = match active_instance {
+            Some(inst) => format!("{} ({})", s.target_tooltip, inst.base_url),
+            None => s.target_tooltip.to_string(),
+        };
 
         let presets = vec![
             PresetOption(EncodePreset::Auto4k, lang),
@@ -1074,18 +1079,44 @@ impl App {
             text(format!("{}:", s.preset))
                 .size(11)
                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-            pick_list(
-                presets,
-                Some(PresetOption(self.config.default_preset, lang)),
-                Message::SelectDefaultPreset
-            )
-            .text_size(12)
-            .padding([6, 10])
-            .style(clean_pick_list),
-            pick_list(instance_names, active_name, Message::SelectActiveInstance)
+            tooltip(
+                pick_list(
+                    presets,
+                    Some(PresetOption(self.config.default_preset, lang)),
+                    Message::SelectDefaultPreset
+                )
                 .text_size(12)
                 .padding([6, 10])
                 .style(clean_pick_list),
+                container(
+                    text(s.preset_tooltip)
+                        .size(11)
+                        .color(Color::from_rgb8(0xEC, 0xEE, 0xF2))
+                )
+                .padding([6, 10])
+                .style(tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(6),
+            Space::new().width(6),
+            text(format!("{}:", s.target))
+                .size(11)
+                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+            tooltip(
+                pick_list(instance_names, active_name, Message::SelectActiveInstance)
+                    .text_size(12)
+                    .padding([6, 10])
+                    .style(clean_pick_list),
+                container(
+                    text(target_tip)
+                        .size(11)
+                        .color(Color::from_rgb8(0xEC, 0xEE, 0xF2))
+                )
+                .padding([6, 10])
+                .style(tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(6),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -2092,6 +2123,18 @@ fn surface_box(_theme: &Theme) -> container::Style {
             color: Color::from_rgb8(0x25, 0x29, 0x34),
             width: 1.0,
             radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn tooltip_box(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x1D, 0x21, 0x2B))),
+        border: Border {
+            color: Color::from_rgb8(0x36, 0x3D, 0x4E),
+            width: 1.0,
+            radius: 6.0.into(),
         },
         ..Default::default()
     }
