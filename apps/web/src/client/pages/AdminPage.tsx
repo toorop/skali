@@ -1,0 +1,827 @@
+import {
+  Check,
+  Copy,
+  Film,
+  Folder,
+  KeyRound,
+  Link2,
+  Plus,
+  Settings,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { VideoEditorPanel } from '../components/admin/VideoEditorPanel';
+import { ShareDialog } from '../components/video/ShareDialog';
+import { useI18n } from '../i18n';
+import { apiRequest } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { formatDate, formatDuration } from '../lib/format';
+import type {
+  AdminUserItem,
+  ApiKeyItem,
+  CollectionItem,
+  GroupItem,
+  ShareLinkItem,
+  VideoSummary,
+} from '../lib/types';
+
+type AdminTab = 'videos' | 'collections' | 'users' | 'shares' | 'keys' | 'settings';
+
+export function AdminPage() {
+  const { t, locale } = useI18n();
+  const { user, site, refresh: refreshAuth } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [tab, setTab] = useState<AdminTab>('videos');
+  const [editingVideoId, setEditingVideoId] = useState<string | null>(
+    searchParams.get('video'),
+  );
+
+  const [videos, setVideos] = useState<VideoSummary[]>([]);
+  const [collections, setCollections] = useState<CollectionItem[]>([]);
+  const [groups, setGroups] = useState<GroupItem[]>([]);
+  const [users, setUsers] = useState<AdminUserItem[]>([]);
+  const [shareLinks, setShareLinks] = useState<ShareLinkItem[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+
+  // Forms state
+  const [newColTitle, setNewColTitle] = useState('');
+  const [newColVisibility, setNewColVisibility] = useState<'private' | 'restricted' | 'public'>(
+    'restricted',
+  );
+  const [newGroupName, setNewGroupName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteGroupIds, setInviteGroupIds] = useState<string[]>([]);
+  const [inviteSendEmail, setInviteSendEmail] = useState(true);
+  const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [createdRawKey, setCreatedRawKey] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [shareColId, setShareColId] = useState<string | null>(null);
+
+  // Settings form
+  const [siteName, setSiteName] = useState(site.name);
+  const [tagline, setTagline] = useState(site.tagline);
+  const [defaultLocale, setDefaultLocale] = useState<'fr' | 'en'>(site.defaultLocale);
+  const [settingsSaved, setSettingsSaved] = useState(false);
+
+  useEffect(() => {
+    setSiteName(site.name);
+    setTagline(site.tagline);
+    setDefaultLocale(site.defaultLocale);
+  }, [site]);
+
+  useEffect(() => {
+    const vid = searchParams.get('video');
+    if (vid) {
+      setTab('videos');
+      setEditingVideoId(vid);
+    }
+  }, [searchParams]);
+
+  const loadAll = useCallback(async () => {
+    if (user?.role !== 'admin') return;
+    const [vRes, cRes, gRes, uRes, sRes, kRes] = await Promise.all([
+      apiRequest<{ videos: VideoSummary[] }>('/api/admin/videos'),
+      apiRequest<{ collections: CollectionItem[] }>('/api/admin/collections'),
+      apiRequest<{ groups: GroupItem[] }>('/api/admin/groups'),
+      apiRequest<{ users: AdminUserItem[] }>('/api/admin/users'),
+      apiRequest<{ shareLinks: ShareLinkItem[] }>('/api/admin/share-links'),
+      apiRequest<{ apiKeys: ApiKeyItem[] }>('/api/admin/api-keys'),
+    ]);
+    setVideos(vRes.videos);
+    setCollections(cRes.collections);
+    setGroups(gRes.groups);
+    setUsers(uRes.users);
+    setShareLinks(sRes.shareLinks);
+    setApiKeys(kRes.apiKeys);
+  }, [user]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const copyText = async (id: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  if (user?.role !== 'admin') {
+    return (
+      <main className="mx-auto max-w-md px-4 py-20 text-center">
+        <p className="text-sm text-[var(--muted)]">{t('video.accessDeniedHint')}</p>
+        <Link
+          to="/login"
+          className="mt-4 inline-block rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)]"
+        >
+          {t('nav.login')}
+        </Link>
+      </main>
+    );
+  }
+
+  const draftsCount = videos.filter((v) => v.visibility === 'draft').length;
+
+  const createCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newColTitle.trim()) return;
+    await apiRequest('/api/admin/collections', {
+      method: 'POST',
+      body: JSON.stringify({ title: newColTitle.trim(), visibility: newColVisibility }),
+    });
+    setNewColTitle('');
+    await loadAll();
+  };
+
+  const createGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    await apiRequest('/api/admin/groups', {
+      method: 'POST',
+      body: JSON.stringify({ name: newGroupName.trim() }),
+    });
+    setNewGroupName('');
+    await loadAll();
+  };
+
+  const inviteUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail.trim() || !inviteName.trim()) return;
+    const res = await apiRequest<{ inviteUrl: string }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: inviteEmail.trim(),
+        displayName: inviteName.trim(),
+        groupIds: inviteGroupIds,
+        sendEmail: inviteSendEmail,
+        locale,
+      }),
+    });
+    setLastInviteUrl(res.inviteUrl);
+    setInviteEmail('');
+    setInviteName('');
+    setInviteGroupIds([]);
+    await loadAll();
+  };
+
+  const copyFreshInvite = async (userId: string) => {
+    const res = await apiRequest<{ inviteUrl: string }>(`/api/admin/users/${userId}/invite-link`, {
+      method: 'POST',
+    });
+    await copyText(`inv-${userId}`, res.inviteUrl);
+  };
+
+  const createKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newKeyName.trim()) return;
+    const res = await apiRequest<{ apiKey: { rawKey: string } }>('/api/admin/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({ name: newKeyName.trim() }),
+    });
+    setCreatedRawKey(res.apiKey.rawKey);
+    setNewKeyName('');
+    await loadAll();
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await apiRequest('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ siteName, tagline, defaultLocale }),
+    });
+    await refreshAuth();
+    setSettingsSaved(true);
+    setTimeout(() => setSettingsSaved(false), 2000);
+  };
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    {
+      id: 'videos',
+      label: t('admin.tabVideos'),
+      icon: <Film className="h-3.5 w-3.5" />,
+      badge: draftsCount > 0 ? draftsCount : undefined,
+    },
+    { id: 'collections', label: t('admin.tabCollections'), icon: <Folder className="h-3.5 w-3.5" /> },
+    { id: 'users', label: t('admin.tabUsers'), icon: <Users className="h-3.5 w-3.5" /> },
+    { id: 'shares', label: t('admin.tabShares'), icon: <Link2 className="h-3.5 w-3.5" /> },
+    { id: 'keys', label: t('admin.tabKeys'), icon: <KeyRound className="h-3.5 w-3.5" /> },
+    { id: 'settings', label: t('admin.tabSettings'), icon: <Settings className="h-3.5 w-3.5" /> },
+  ];
+
+  return (
+    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <h1 className="mb-5 text-xl font-semibold">{t('admin.title')}</h1>
+
+      {/* Tabs */}
+      <div className="mb-6 flex flex-wrap gap-1.5 border-b pb-3">
+        {tabs.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+              tab === item.id
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]'
+            }`}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+            {item.badge !== undefined && (
+              <span
+                className={`ml-1 rounded-full px-1.5 text-[10px] font-semibold ${
+                  tab === item.id
+                    ? 'bg-amber-500/25 text-amber-800 dark:text-amber-700'
+                    : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB: VIDEOS */}
+      {tab === 'videos' && (
+        <div className="space-y-6">
+          {editingVideoId && (
+            <VideoEditorPanel
+              videoId={editingVideoId}
+              collections={collections}
+              groups={groups}
+              users={users}
+              onClose={() => {
+                setEditingVideoId(null);
+                setSearchParams({});
+              }}
+              onSaved={() => {
+                void loadAll();
+                void refreshAuth();
+              }}
+              onDeleted={() => {
+                setEditingVideoId(null);
+                setSearchParams({});
+                void loadAll();
+                void refreshAuth();
+              }}
+            />
+          )}
+
+          <div className="overflow-x-auto rounded-lg border bg-[var(--surface)]">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b text-[var(--muted)]">
+                <tr>
+                  <th className="px-4 py-3 font-medium">{t('admin.titleField')}</th>
+                  <th className="px-4 py-3 font-medium">{t('admin.visibilityField')}</th>
+                  <th className="px-4 py-3 font-medium">{t('admin.durationCol')}</th>
+                  <th className="px-4 py-3 font-medium">{t('admin.dateCol')}</th>
+                  <th className="px-4 py-3 text-right font-medium" />
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {videos.map((v) => {
+                  const isEditing = editingVideoId === v.id;
+                  const statusLabel = t(`admin.uploadStatus.${v.uploadStatus}`);
+                  return (
+                    <tr
+                      key={v.id}
+                      className={
+                        isEditing
+                          ? 'bg-[var(--surface-hover)]/70'
+                          : 'hover:bg-[var(--surface-hover)]/50'
+                      }
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="h-10 w-16 shrink-0 overflow-hidden rounded bg-[var(--bg)]">
+                            {v.thumbnailUrl && (
+                              <img src={v.thumbnailUrl} alt="" className="h-full w-full object-cover" />
+                            )}
+                          </div>
+                          <div>
+                            <div className="font-medium text-[var(--fg)]">{v.title}</div>
+                            <div className="text-[11px] text-[var(--muted)]">
+                              {statusLabel} · {v.height}p
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[11px] ${
+                            v.visibility === 'draft'
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                              : ''
+                          }`}
+                        >
+                          {t(`visibility.${v.visibility}`)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
+                        {formatDuration(v.durationSec)}
+                      </td>
+                      <td className="px-4 py-3 text-[var(--muted)]">
+                        {formatDate(v.recordedAt || v.createdAt, locale)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {isEditing ? (
+                          <span className="inline-block rounded-md border bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--muted)]">
+                            {t('admin.editing')}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingVideoId(v.id);
+                              setSearchParams({ video: v.id });
+                            }}
+                            className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                          >
+                            {t('common.edit')}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {videos.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-[var(--muted)]">
+                      {t('common.noResults')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: COLLECTIONS */}
+      {tab === 'collections' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={createCollection}
+            className="flex flex-wrap items-end gap-3 rounded-lg border bg-[var(--surface)] p-4"
+          >
+            <div className="flex-1 min-w-[200px]">
+              <label className="mb-1 block text-xs text-[var(--muted)]">
+                {t('admin.newCollection')}
+              </label>
+              <input
+                type="text"
+                required
+                value={newColTitle}
+                onChange={(e) => setNewColTitle(e.target.value)}
+                placeholder="Vacances 2025"
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+              />
+            </div>
+            <select
+              value={newColVisibility}
+              onChange={(e) =>
+                setNewColVisibility(e.target.value as 'private' | 'restricted' | 'public')
+              }
+              className="rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+            >
+              <option value="private">{t('visibility.private')}</option>
+              <option value="restricted">{t('visibility.restricted')}</option>
+              <option value="public">{t('visibility.public')}</option>
+            </select>
+            <button
+              type="submit"
+              className="flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('common.create')}</span>
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {collections.map((c) => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between rounded-lg border bg-[var(--surface)] p-4"
+              >
+                <div>
+                  <Link to={`/c/${c.slug}`} className="text-sm font-medium hover:underline">
+                    {c.title}
+                  </Link>
+                  <p className="text-xs text-[var(--muted)]">
+                    {t(`visibility.${c.visibility}`)} · {c.videoIds?.length ?? 0} vidéos
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShareColId(c.id)}
+                    className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                  >
+                    {t('video.share')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/admin/collections/${c.id}`, { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="rounded p-1.5 text-[var(--muted)] hover:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {shareColId && (
+            <ShareDialog
+              targetType="collection"
+              targetId={shareColId}
+              onClose={() => {
+                setShareColId(null);
+                void loadAll();
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* TAB: USERS & GROUPS */}
+      {tab === 'users' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {/* Groups */}
+          <div className="space-y-4 rounded-lg border bg-[var(--surface)] p-4">
+            <h2 className="text-sm font-semibold">{t('admin.groups')}</h2>
+            <form onSubmit={createGroup} className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                placeholder={t('admin.newGroup')}
+                className="flex-1 rounded-md border bg-[var(--bg)] px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </form>
+            <div className="space-y-2">
+              {groups.map((g) => (
+                <div
+                  key={g.id}
+                  className="flex items-center justify-between rounded-md border bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <div>
+                    <div className="font-medium">{g.name}</div>
+                    <div className="text-[11px] text-[var(--muted)]">
+                      {g.memberUserIds.length} membre(s)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/admin/groups/${g.id}`, { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="text-[var(--muted)] hover:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Users & Invitations */}
+          <div className="space-y-4 lg:col-span-2">
+            <form
+              onSubmit={inviteUser}
+              className="space-y-3 rounded-lg border bg-[var(--surface)] p-4"
+            >
+              <h2 className="text-sm font-semibold">{t('admin.inviteUser')}</h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="proche@exemple.fr"
+                  className="rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={inviteName}
+                  onChange={(e) => setInviteName(e.target.value)}
+                  placeholder={t('admin.displayName')}
+                  className="rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+                />
+              </div>
+
+              {groups.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {groups.map((g) => {
+                    const active = inviteGroupIds.includes(g.id);
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() =>
+                          setInviteGroupIds((prev) =>
+                            prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id],
+                          )
+                        }
+                        className={`rounded border px-2 py-0.5 text-xs ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'bg-[var(--bg)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {g.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                  <input
+                    type="checkbox"
+                    checked={inviteSendEmail}
+                    onChange={(e) => setInviteSendEmail(e.target.checked)}
+                  />
+                  <span>{t('admin.sendInviteEmail')}</span>
+                </label>
+                <button
+                  type="submit"
+                  className="rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+                >
+                  {t('common.create')}
+                </button>
+              </div>
+
+              {lastInviteUrl && (
+                <div className="flex items-center gap-2 rounded-md border bg-[var(--bg)] p-2 text-xs">
+                  <input readOnly value={lastInviteUrl} className="flex-1 bg-transparent font-mono" />
+                  <button
+                    type="button"
+                    onClick={() => void copyText('last-inv', lastInviteUrl)}
+                    className="flex items-center gap-1 rounded border px-2 py-1"
+                  >
+                    {copiedId === 'last-inv' ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedId === 'last-inv' ? t('common.copied') : t('common.copy')}</span>
+                  </button>
+                </div>
+              )}
+            </form>
+
+            <div className="space-y-2">
+              {users.map((u) => (
+                <div
+                  key={u.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
+                >
+                  <div>
+                    <div className="font-medium text-[var(--fg)]">
+                      {u.displayName}{' '}
+                      <span className="text-[var(--muted)]">({u.email})</span>
+                      {u.role === 'admin' && (
+                        <span className="ml-2 rounded border px-1.5 py-0.5 text-[10px]">Admin</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyFreshInvite(u.id)}
+                      className="flex items-center gap-1 rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
+                    >
+                      {copiedId === `inv-${u.id}` ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      <span>
+                        {copiedId === `inv-${u.id}`
+                          ? t('common.copied')
+                          : t('admin.copyInviteLink')}
+                      </span>
+                    </button>
+                    {u.role !== 'admin' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiRequest(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+                          await loadAll();
+                        }}
+                        className="rounded p-1 text-[var(--muted)] hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SHARE LINKS */}
+      {tab === 'shares' && (
+        <div className="space-y-2">
+          {shareLinks.map((l) => (
+            <div
+              key={l.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">
+                  {l.label || `${l.targetType} / ${l.targetId}`}
+                  {l.revokedAt && (
+                    <span className="ml-2 text-red-400">({t('admin.revoked')})</span>
+                  )}
+                </div>
+                <div className="truncate font-mono text-[11px] text-[var(--muted)]">{l.url}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[var(--muted)]">{l.viewsCount} vues</span>
+                {!l.revokedAt && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void copyText(`sh-${l.id}`, l.url)}
+                      className="rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
+                    >
+                      {copiedId === `sh-${l.id}` ? t('common.copied') : t('common.copy')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/share-links/${l.id}`, { method: 'DELETE' });
+                        await loadAll();
+                      }}
+                      className="rounded border border-red-500/30 px-2 py-1 text-red-400 hover:bg-red-500/10"
+                    >
+                      {t('admin.revoke')}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          {shareLinks.length === 0 && (
+            <p className="text-xs text-[var(--muted)]">{t('common.noResults')}</p>
+          )}
+        </div>
+      )}
+
+      {/* TAB: API KEYS */}
+      {tab === 'keys' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={createKey}
+            className="flex flex-wrap items-end gap-3 rounded-lg border bg-[var(--surface)] p-4"
+          >
+            <div className="flex-1 min-w-[200px]">
+              <label className="mb-1 block text-xs text-[var(--muted)]">
+                {t('admin.newApiKey')}
+              </label>
+              <input
+                type="text"
+                required
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+                placeholder="Desktop Linux"
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-1.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+            >
+              {t('common.create')}
+            </button>
+          </form>
+
+          {createdRawKey && (
+            <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
+              <p className="font-medium text-amber-200">{t('admin.apiKeyOnceNotice')}</p>
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={createdRawKey}
+                  className="flex-1 rounded border bg-[var(--bg)] px-2.5 py-1.5 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void copyText('new-key', createdRawKey)}
+                  className="rounded border px-3 py-1.5"
+                >
+                  {copiedId === 'new-key' ? t('common.copied') : t('common.copy')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {apiKeys.map((k) => (
+              <div
+                key={k.id}
+                className="flex items-center justify-between rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
+              >
+                <div>
+                  <div className="font-medium">
+                    {k.name}{' '}
+                    <span className="font-mono text-[var(--muted)]">{k.keyPrefix}…</span>
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {k.revokedAt ? t('admin.revoked') : formatDate(k.createdAt, locale)}
+                  </div>
+                </div>
+                {!k.revokedAt && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/admin/api-keys/${k.id}`, { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="rounded border border-red-500/30 px-2.5 py-1 text-red-400 hover:bg-red-500/10"
+                  >
+                    {t('admin.revoke')}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SETTINGS */}
+      {tab === 'settings' && (
+        <form
+          onSubmit={saveSettings}
+          className="max-w-lg space-y-4 rounded-lg border bg-[var(--surface)] p-5"
+        >
+          <div>
+            <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.siteName')}</label>
+            <input
+              type="text"
+              required
+              value={siteName}
+              onChange={(e) => setSiteName(e.target.value)}
+              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.tagline')}</label>
+            <input
+              type="text"
+              value={tagline}
+              onChange={(e) => setTagline(e.target.value)}
+              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[var(--muted)]">
+              {t('admin.defaultLocale')}
+            </label>
+            <select
+              value={defaultLocale}
+              onChange={(e) => setDefaultLocale(e.target.value as 'fr' | 'en')}
+              className="rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+            >
+              <option value="fr">Français</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              className="rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)]"
+            >
+              {t('common.save')}
+            </button>
+            {settingsSaved && (
+              <span className="text-xs text-emerald-400">{t('common.saved')}</span>
+            )}
+          </div>
+        </form>
+      )}
+    </main>
+  );
+}

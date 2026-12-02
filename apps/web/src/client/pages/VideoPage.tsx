@@ -1,0 +1,267 @@
+import { Code2, Folder, Lock, Pencil, Share2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { HlsPlayer } from '../components/player/HlsPlayer';
+import { CommentSection } from '../components/video/CommentSection';
+import { EmbedDialog } from '../components/video/EmbedDialog';
+import { ShareDialog } from '../components/video/ShareDialog';
+import { useI18n } from '../i18n';
+import { ApiError, apiRequest } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { formatDate, formatDuration } from '../lib/format';
+import type { PlaybackInfo, VideoDetail } from '../lib/types';
+
+export function VideoPage() {
+  const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const shareToken = searchParams.get('share') || undefined;
+  const startParam = Number.parseFloat(searchParams.get('t') || '0') || 0;
+
+  const { t, locale } = useI18n();
+  const { user } = useAuth();
+
+  const [video, setVideo] = useState<VideoDetail | null>(null);
+  const [playback, setPlayback] = useState<PlaybackInfo | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [seekReq, setSeekReq] = useState<number | null>(null);
+  const [showEmbed, setShowEmbed] = useState(false);
+  const [showShare, setShowShare] = useState(false);
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    setLoading(true);
+    setErrorStatus(null);
+
+    const qs = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
+    Promise.all([
+      apiRequest<{ video: VideoDetail }>(`/api/videos/${id}${qs}`),
+      apiRequest<PlaybackInfo>(`/api/videos/${id}/playback${qs}`, { method: 'POST' }),
+    ])
+      .then(([vData, pData]) => {
+        if (cancelled) return;
+        setVideo(vData.video);
+        setPlayback(pData);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorStatus(err instanceof ApiError ? err.status : 500);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id, shareToken]);
+
+  const localProgressKey = id ? `skali_progress_${id}` : '';
+
+  const initialPos = (() => {
+    if (startParam > 0) return startParam;
+    if (video?.progress && !video.progress.completed && video.progress.positionSec > 2) {
+      return video.progress.positionSec;
+    }
+    if (localProgressKey) {
+      const saved = Number.parseFloat(localStorage.getItem(localProgressKey) || '0');
+      if (Number.isFinite(saved) && saved > 2) return saved;
+    }
+    return 0;
+  })();
+
+  const handleProgressSave = useCallback(
+    (positionSec: number, completed: boolean) => {
+      if (!id) return;
+      if (completed) {
+        localStorage.removeItem(`skali_progress_${id}`);
+      } else {
+        localStorage.setItem(`skali_progress_${id}`, String(Math.floor(positionSec)));
+      }
+      if (user) {
+        void apiRequest(`/api/videos/${id}/progress`, {
+          method: 'PUT',
+          body: JSON.stringify({ positionSec, completed }),
+        }).catch(() => {});
+      }
+    },
+    [id, user],
+  );
+
+  if (loading) {
+    return (
+      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+        <div className="aspect-video w-full animate-pulse rounded-lg bg-[var(--surface)]" />
+      </main>
+    );
+  }
+
+  if (errorStatus === 401 || errorStatus === 403) {
+    return (
+      <main className="mx-auto max-w-lg px-4 py-20 text-center">
+        <Lock className="mx-auto mb-3 h-8 w-8 text-[var(--muted)]" />
+        <h1 className="text-lg font-semibold">{t('video.accessDeniedTitle')}</h1>
+        <p className="mt-1.5 text-sm text-[var(--muted)]">{t('video.accessDeniedHint')}</p>
+        {!user && (
+          <Link
+            to="/login"
+            className="mt-5 inline-block rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)]"
+          >
+            {t('video.signInToWatch')}
+          </Link>
+        )}
+      </main>
+    );
+  }
+
+  if (!video || !playback) {
+    return (
+      <main className="mx-auto max-w-lg px-4 py-20 text-center text-sm text-[var(--muted)]">
+        {t('common.noResults')}
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+      <HlsPlayer
+        videoId={video.id}
+        masterUrl={playback.masterUrl}
+        posterUrl={video.thumbnailUrl}
+        spriteVttUrl={playback.spriteVttUrl}
+        chapters={video.chapters}
+        initialPositionSec={initialPos}
+        seekRequestSec={seekReq}
+        onProgressSave={handleProgressSave}
+      />
+
+      {/* Title & actions */}
+      <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--fg)]">{video.title}</h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+            {video.recordedAt && (
+              <span>
+                {t('video.recordedOn')} {formatDate(video.recordedAt, locale)}
+              </span>
+            )}
+            <span>
+              {t('video.addedOn')} {formatDate(video.createdAt, locale)}
+            </span>
+            {video.height > 0 && <span>{video.height}p</span>}
+            {video.visibility !== 'public' && (
+              <span className="rounded border px-1.5 py-0.5 text-[11px]">
+                {t(`visibility.${video.visibility}`)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {video.visibility === 'public' && video.allowEmbed && (
+            <button
+              type="button"
+              onClick={() => setShowEmbed(true)}
+              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>{t('video.embed')}</span>
+            </button>
+          )}
+
+          {user?.role === 'admin' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowShare(true)}
+                className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>{t('video.share')}</span>
+              </button>
+              <Link
+                to={`/admin?video=${encodeURIComponent(video.id)}`}
+                className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>{t('common.edit')}</span>
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Collections & Tags */}
+      {(video.collections.length > 0 || video.tagItems.length > 0) && (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {video.collections.map((c) => (
+            <Link
+              key={c.id}
+              to={`/c/${c.slug}`}
+              className="flex items-center gap-1 rounded-md border bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--fg)] hover:bg-[var(--surface-hover)]"
+            >
+              <Folder className="h-3 w-3 text-[var(--muted)]" />
+              <span>{c.title}</span>
+            </Link>
+          ))}
+          {video.tagItems.map((tg) => (
+            <Link
+              key={tg.id}
+              to={`/?tag=${encodeURIComponent(tg.slug)}`}
+              className="rounded-md bg-[var(--surface)] px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--fg)]"
+            >
+              #{tg.name}
+            </Link>
+          ))}
+        </div>
+      )}
+
+      {/* Chapters */}
+      {video.chapters.length > 0 && (
+        <section className="mt-6 rounded-lg border bg-[var(--surface)] p-4">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
+            {t('video.chapters')}
+          </h2>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {video.chapters.map((ch, idx) => (
+              <button
+                key={ch.id ?? idx}
+                type="button"
+                onClick={() => setSeekReq(ch.startSec + 0.0001 * idx)}
+                className="flex items-center gap-3 rounded px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--surface-hover)]"
+              >
+                <span className="font-mono text-[var(--muted)] tabular-nums">
+                  {formatDuration(ch.startSec)}
+                </span>
+                <span className="truncate text-[var(--fg)]">{ch.title}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Description */}
+      {video.description && (
+        <section className="mt-6 rounded-lg border bg-[var(--surface)] p-4">
+          <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--fg)]/90">
+            {video.description}
+          </p>
+        </section>
+      )}
+
+      <CommentSection
+        videoId={video.id}
+        shareToken={shareToken}
+        allowComments={video.allowComments}
+      />
+
+      {showEmbed && (
+        <EmbedDialog videoId={video.id} title={video.title} onClose={() => setShowEmbed(false)} />
+      )}
+      {showShare && (
+        <ShareDialog targetType="video" targetId={video.id} onClose={() => setShowShare(false)} />
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,9 @@
+# Copy this file to .dev.vars for local development (gitignored)
+PLAYBACK_HMAC_SECRET=dev-local-hmac-secret-change-me-in-production-32bytes
+
+# Leave the R2 S3 keys commented out in local dev so uploads go directly
+# into the local Miniflare R2 bucket via the signed Worker fallback endpoint.
+# Uncomment only if you want local dev to sign real remote R2 S3 PUT URLs:
+# R2_ACCOUNT_ID=your-cloudflare-account-id
+# R2_ACCESS_KEY_ID=your-r2-s3-access-key-id
+# R2_SECRET_ACCESS_KEY=your-r2-s3-secret-access-key

@@ -1,0 +1,51 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-hover: #eef0f4;
+  --border: #e1e4ea;
+  --fg: #111318;
+  --muted: #5f6675;
+  --accent: #111318;
+  --accent-fg: #ffffff;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --surface: #14161b;
+  --surface-hover: #1c1f27;
+  --border: #252934;
+  --fg: #eceef2;
+  --muted: #8c93a3;
+  --accent: #f3f4f6;
+  --accent-fg: #0b0c0f;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+/* Subtle cinema scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}

@@ -1,0 +1,846 @@
+import { zValidator } from '@hono/zod-validator';
+import { asc, desc, eq, inArray } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { deleteVideoFts, syncVideoFts } from '../db/fts';
+import * as schema from '../db/schema';
+import type { AppBindings } from '../env';
+import { nowSec, randomId, randomTokenHex, slugify } from '../lib/crypto';
+import { requireAdmin } from '../middleware/guards';
+import { createApiKey, createAuthToken, normalizeEmail } from '../services/auth';
+import { type EmailSendResult, sendMagicLinkEmail } from '../services/email';
+import { buildMediaUrl, issueMediaToken } from '../services/playback';
+import { deleteAllR2VideoObjects } from '../services/r2-sign';
+
+export const adminRoutes = new Hono<AppBindings>();
+adminRoutes.use('*', requireAdmin);
+
+// ---------------------------------------------------------------------------
+// Videos management
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/videos', async (c) => {
+  const db = c.get('db');
+  const rows = await db
+    .select()
+    .from(schema.videos)
+    .orderBy(desc(schema.videos.createdAt))
+    .all();
+
+  const items = await Promise.all(
+    rows.map(async (v) => {
+      let thumbnailUrl: string | null = null;
+      if (v.selectedThumbnailKey && c.env.PLAYBACK_HMAC_SECRET) {
+        const tok = await issueMediaToken(
+          c.env.PLAYBACK_HMAC_SECRET,
+          v.id,
+          v.mediaVersion,
+          v.visibility === 'public',
+          'thumb',
+        );
+        thumbnailUrl = buildMediaUrl(
+          v.id,
+          tok.token,
+          v.selectedThumbnailKey.replace(/^videos\/[^/]+\//, ''),
+        );
+      }
+      return {
+        ...v,
+        thumbnailUrl,
+      };
+    }),
+  );
+
+  return c.json({ data: { videos: items } });
+});
+
+adminRoutes.get('/videos/:id/access', async (c) => {
+  const videoId = c.req.param('id');
+  const db = c.get('db');
+
+  const [accessRows, colRows, tagRows, chapterRows] = await Promise.all([
+    db.select().from(schema.videoAccess).where(eq(schema.videoAccess.videoId, videoId)).all(),
+    db
+      .select({ collectionId: schema.collectionVideos.collectionId })
+      .from(schema.collectionVideos)
+      .where(eq(schema.collectionVideos.videoId, videoId))
+      .all(),
+    db
+      .select({ name: schema.tags.name })
+      .from(schema.videoTags)
+      .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
+      .where(eq(schema.videoTags.videoId, videoId))
+      .all(),
+    db
+      .select()
+      .from(schema.videoChapters)
+      .where(eq(schema.videoChapters.videoId, videoId))
+      .orderBy(asc(schema.videoChapters.startSec))
+      .all(),
+  ]);
+
+  return c.json({
+    data: {
+      userIds: accessRows.filter((a) => a.targetType === 'user').map((a) => a.targetId),
+      groupIds: accessRows.filter((a) => a.targetType === 'group').map((a) => a.targetId),
+      collectionIds: colRows.map((r) => r.collectionId),
+      tags: tagRows.map((r) => r.name),
+      chapters: chapterRows.map((ch) => ({ id: ch.id, startSec: ch.startSec, title: ch.title })),
+    },
+  });
+});
+
+const patchVideoSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(20_000).optional(),
+  visibility: z.enum(['draft', 'private', 'restricted', 'public']).optional(),
+  recordedAt: z.string().max(40).nullable().optional(),
+  selectedThumbnailKey: z.string().max(240).nullable().optional(),
+  allowComments: z.boolean().optional(),
+  allowEmbed: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
+  chapters: z
+    .array(
+      z.object({
+        startSec: z.number().min(0),
+        title: z.string().trim().min(1).max(160),
+      }),
+    )
+    .max(200)
+    .optional(),
+  collectionIds: z.array(z.string().min(1).max(40)).max(50).optional(),
+  access: z
+    .object({
+      userIds: z.array(z.string()).max(200),
+      groupIds: z.array(z.string()).max(100),
+    })
+    .optional(),
+});
+
+adminRoutes.patch('/videos/:id', zValidator('json', patchVideoSchema), async (c) => {
+  const videoId = c.req.param('id');
+  const input = c.req.valid('json');
+  const db = c.get('db');
+
+  const existing = await db
+    .select()
+    .from(schema.videos)
+    .where(eq(schema.videos.id, videoId))
+    .get();
+  if (!existing) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const now = nowSec();
+  // Bump mediaVersion whenever visibility leaves 'public' to bust cached public URLs cleanly
+  const leavingPublic =
+    existing.visibility === 'public' &&
+    input.visibility !== undefined &&
+    input.visibility !== 'public';
+
+  const becomingPublished =
+    existing.publishedAt === null &&
+    input.visibility !== undefined &&
+    input.visibility !== 'draft';
+
+  await db
+    .update(schema.videos)
+    .set({
+      title: input.title ?? existing.title,
+      description: input.description ?? existing.description,
+      visibility: input.visibility ?? existing.visibility,
+      recordedAt: input.recordedAt !== undefined ? input.recordedAt : existing.recordedAt,
+      selectedThumbnailKey:
+        input.selectedThumbnailKey !== undefined
+          ? input.selectedThumbnailKey
+          : existing.selectedThumbnailKey,
+      allowComments: input.allowComments ?? existing.allowComments,
+      allowEmbed: input.allowEmbed ?? existing.allowEmbed,
+      publishedAt: becomingPublished ? now : existing.publishedAt,
+      mediaVersion: leavingPublic ? existing.mediaVersion + 1 : existing.mediaVersion,
+      updatedAt: now,
+    })
+    .where(eq(schema.videos.id, videoId));
+
+  if (input.chapters !== undefined) {
+    await db.delete(schema.videoChapters).where(eq(schema.videoChapters.videoId, videoId));
+    if (input.chapters.length > 0) {
+      const sorted = [...input.chapters].sort((a, b) => a.startSec - b.startSec);
+      await db.insert(schema.videoChapters).values(
+        sorted.map((ch, idx) => ({
+          id: randomId(16),
+          videoId,
+          startSec: ch.startSec,
+          title: ch.title,
+          position: idx,
+        })),
+      );
+    }
+  }
+
+  if (input.tags !== undefined) {
+    await db.delete(schema.videoTags).where(eq(schema.videoTags.videoId, videoId));
+    const uniqueNames = [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))];
+    for (const name of uniqueNames) {
+      const slug = slugify(name);
+      let tag = await db.select().from(schema.tags).where(eq(schema.tags.slug, slug)).get();
+      if (!tag) {
+        tag = { id: randomId(12), name, slug };
+        await db.insert(schema.tags).values(tag).onConflictDoNothing();
+        tag = (await db.select().from(schema.tags).where(eq(schema.tags.slug, slug)).get()) ?? tag;
+      }
+      await db.insert(schema.videoTags).values({ videoId, tagId: tag.id }).onConflictDoNothing();
+    }
+  }
+
+  if (input.collectionIds !== undefined) {
+    await db.delete(schema.collectionVideos).where(eq(schema.collectionVideos.videoId, videoId));
+    for (const colId of [...new Set(input.collectionIds)]) {
+      await db
+        .insert(schema.collectionVideos)
+        .values({ collectionId: colId, videoId, position: 0, addedAt: now })
+        .onConflictDoNothing();
+    }
+  }
+
+  if (input.access !== undefined) {
+    await db.delete(schema.videoAccess).where(eq(schema.videoAccess.videoId, videoId));
+    const grants: Array<{
+      id: string;
+      videoId: string;
+      targetType: 'user' | 'group';
+      targetId: string;
+    }> = [];
+    for (const uid of [...new Set(input.access.userIds)]) {
+      grants.push({ id: randomId(16), videoId, targetType: 'user', targetId: uid });
+    }
+    for (const gid of [...new Set(input.access.groupIds)]) {
+      grants.push({ id: randomId(16), videoId, targetType: 'group', targetId: gid });
+    }
+    if (grants.length > 0) {
+      await db.insert(schema.videoAccess).values(grants);
+    }
+  }
+
+  await syncVideoFts(c.env.DB, videoId);
+  const updated = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+
+  return c.json({ data: { video: updated } });
+});
+
+adminRoutes.post('/videos/:id/thumbnail', async (c) => {
+  const videoId = c.req.param('id');
+  const db = c.get('db');
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const formData = await c.req.formData();
+  const file = formData.get('file');
+  if (!(file instanceof File)) {
+    return c.json({ error: { code: 'BAD_REQUEST', message: 'Missing image file' } }, 400);
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'Max thumbnail size is 5 MB' } }, 400);
+  }
+
+  const extMap: Record<string, string> = {
+    'image/webp': 'webp',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+  };
+  const ext = extMap[file.type];
+  if (!ext) {
+    return c.json(
+      { error: { code: 'INVALID_TYPE', message: 'Supported formats: WebP, JPEG, PNG' } },
+      400,
+    );
+  }
+
+  const r2Key = `videos/${videoId}/thumbs/custom_${nowSec()}.${ext}`;
+  await c.env.MEDIA_BUCKET.put(r2Key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type },
+  });
+
+  await db
+    .update(schema.videos)
+    .set({ selectedThumbnailKey: r2Key, updatedAt: nowSec() })
+    .where(eq(schema.videos.id, videoId));
+
+  const tok = await issueMediaToken(
+    c.env.PLAYBACK_HMAC_SECRET,
+    video.id,
+    video.mediaVersion,
+    video.visibility === 'public',
+    'thumb',
+  );
+  const thumbnailUrl = buildMediaUrl(
+    video.id,
+    tok.token,
+    r2Key.replace(/^videos\/[^/]+\//, ''),
+  );
+
+  return c.json({ data: { selectedThumbnailKey: r2Key, thumbnailUrl } });
+});
+
+adminRoutes.delete('/videos/:id', async (c) => {
+  const videoId = c.req.param('id');
+  const db = c.get('db');
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  await deleteAllR2VideoObjects(c.env.MEDIA_BUCKET, videoId);
+  await deleteVideoFts(c.env.DB, videoId);
+  await db.delete(schema.videos).where(eq(schema.videos.id, videoId));
+
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// Collections management
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/collections', async (c) => {
+  const db = c.get('db');
+  const cols = await db
+    .select()
+    .from(schema.collections)
+    .orderBy(desc(schema.collections.createdAt))
+    .all();
+
+  const accessRows = await db.select().from(schema.collectionAccess).all();
+  const cvRows = await db.select().from(schema.collectionVideos).all();
+
+  return c.json({
+    data: {
+      collections: cols.map((col) => ({
+        ...col,
+        userIds: accessRows
+          .filter((a) => a.collectionId === col.id && a.targetType === 'user')
+          .map((a) => a.targetId),
+        groupIds: accessRows
+          .filter((a) => a.collectionId === col.id && a.targetType === 'group')
+          .map((a) => a.targetId),
+        videoIds: cvRows.filter((cv) => cv.collectionId === col.id).map((cv) => cv.videoId),
+      })),
+    },
+  });
+});
+
+const collectionSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().max(4000).optional().default(''),
+  visibility: z.enum(['private', 'restricted', 'public']).default('private'),
+  userIds: z.array(z.string()).max(200).optional(),
+  groupIds: z.array(z.string()).max(100).optional(),
+  videoIds: z.array(z.string()).max(500).optional(),
+});
+
+adminRoutes.post('/collections', zValidator('json', collectionSchema), async (c) => {
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const user = c.get('user')!;
+  const now = nowSec();
+  const id = randomId(12);
+  let slug = slugify(input.title);
+
+  const dup = await db
+    .select({ id: schema.collections.id })
+    .from(schema.collections)
+    .where(eq(schema.collections.slug, slug))
+    .get();
+  if (dup) {
+    slug = `${slug}-${randomId(4).toLowerCase()}`;
+  }
+
+  await db.insert(schema.collections).values({
+    id,
+    ownerId: user.id,
+    slug,
+    title: input.title,
+    description: input.description,
+    coverVideoId: input.videoIds?.[0] ?? null,
+    visibility: input.visibility,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  if (input.userIds?.length || input.groupIds?.length) {
+    const grants = [
+      ...(input.userIds ?? []).map((uid) => ({
+        id: randomId(16),
+        collectionId: id,
+        targetType: 'user' as const,
+        targetId: uid,
+      })),
+      ...(input.groupIds ?? []).map((gid) => ({
+        id: randomId(16),
+        collectionId: id,
+        targetType: 'group' as const,
+        targetId: gid,
+      })),
+    ];
+    if (grants.length > 0) await db.insert(schema.collectionAccess).values(grants);
+  }
+
+  if (input.videoIds && input.videoIds.length > 0) {
+    await db.insert(schema.collectionVideos).values(
+      [...new Set(input.videoIds)].map((vid, idx) => ({
+        collectionId: id,
+        videoId: vid,
+        position: idx,
+        addedAt: now,
+      })),
+    );
+  }
+
+  const created = await db
+    .select()
+    .from(schema.collections)
+    .where(eq(schema.collections.id, id))
+    .get();
+  return c.json({ data: { collection: created } }, 201);
+});
+
+adminRoutes.patch('/collections/:id', zValidator('json', collectionSchema.partial()), async (c) => {
+  const colId = c.req.param('id');
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const existing = await db
+    .select()
+    .from(schema.collections)
+    .where(eq(schema.collections.id, colId))
+    .get();
+  if (!existing) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Collection not found' } }, 404);
+  }
+
+  const now = nowSec();
+  await db
+    .update(schema.collections)
+    .set({
+      title: input.title ?? existing.title,
+      description: input.description ?? existing.description,
+      visibility: input.visibility ?? existing.visibility,
+      updatedAt: now,
+    })
+    .where(eq(schema.collections.id, colId));
+
+  if (input.userIds !== undefined || input.groupIds !== undefined) {
+    await db
+      .delete(schema.collectionAccess)
+      .where(eq(schema.collectionAccess.collectionId, colId));
+    const grants = [
+      ...(input.userIds ?? []).map((uid) => ({
+        id: randomId(16),
+        collectionId: colId,
+        targetType: 'user' as const,
+        targetId: uid,
+      })),
+      ...(input.groupIds ?? []).map((gid) => ({
+        id: randomId(16),
+        collectionId: colId,
+        targetType: 'group' as const,
+        targetId: gid,
+      })),
+    ];
+    if (grants.length > 0) await db.insert(schema.collectionAccess).values(grants);
+  }
+
+  if (input.videoIds !== undefined) {
+    await db
+      .delete(schema.collectionVideos)
+      .where(eq(schema.collectionVideos.collectionId, colId));
+    if (input.videoIds.length > 0) {
+      await db.insert(schema.collectionVideos).values(
+        [...new Set(input.videoIds)].map((vid, idx) => ({
+          collectionId: colId,
+          videoId: vid,
+          position: idx,
+          addedAt: now,
+        })),
+      );
+    }
+  }
+
+  const updated = await db
+    .select()
+    .from(schema.collections)
+    .where(eq(schema.collections.id, colId))
+    .get();
+  return c.json({ data: { collection: updated } });
+});
+
+adminRoutes.delete('/collections/:id', async (c) => {
+  const colId = c.req.param('id');
+  await c.get('db').delete(schema.collections).where(eq(schema.collections.id, colId));
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// Groups & Users (Whitelist + Magic Link invitations)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/groups', async (c) => {
+  const db = c.get('db');
+  const [groupRows, memberRows] = await Promise.all([
+    db.select().from(schema.groups).orderBy(asc(schema.groups.name)).all(),
+    db.select().from(schema.groupMembers).all(),
+  ]);
+
+  return c.json({
+    data: {
+      groups: groupRows.map((g) => ({
+        ...g,
+        memberUserIds: memberRows.filter((m) => m.groupId === g.id).map((m) => m.userId),
+      })),
+    },
+  });
+});
+
+const groupSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(400).optional().default(''),
+});
+
+adminRoutes.post('/groups', zValidator('json', groupSchema), async (c) => {
+  const { name, description } = c.req.valid('json');
+  const db = c.get('db');
+  const id = randomId(12);
+  try {
+    await db.insert(schema.groups).values({ id, name, description, createdAt: nowSec() });
+  } catch {
+    return c.json({ error: { code: 'CONFLICT', message: 'Group name already exists' } }, 409);
+  }
+  const created = await db.select().from(schema.groups).where(eq(schema.groups.id, id)).get();
+  return c.json({ data: { group: created } }, 201);
+});
+
+adminRoutes.delete('/groups/:id', async (c) => {
+  await c.get('db').delete(schema.groups).where(eq(schema.groups.id, c.req.param('id')));
+  return c.json({ data: { ok: true } });
+});
+
+adminRoutes.get('/users', async (c) => {
+  const db = c.get('db');
+  const [userRows, memberRows] = await Promise.all([
+    db.select().from(schema.users).orderBy(asc(schema.users.createdAt)).all(),
+    db.select().from(schema.groupMembers).all(),
+  ]);
+
+  return c.json({
+    data: {
+      users: userRows.map((u) => ({
+        ...u,
+        groupIds: memberRows.filter((m) => m.userId === u.id).map((m) => m.groupId),
+      })),
+    },
+  });
+});
+
+const inviteUserSchema = z.object({
+  email: z.string().email().max(255),
+  displayName: z.string().trim().min(1).max(120),
+  locale: z.enum(['fr', 'en']).optional().default('fr'),
+  groupIds: z.array(z.string()).max(50).optional().default([]),
+  sendEmail: z.boolean().optional().default(true),
+});
+
+adminRoutes.post('/users', zValidator('json', inviteUserSchema), async (c) => {
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const admin = c.get('user')!;
+  const email = normalizeEmail(input.email);
+
+  const existing = await db.select().from(schema.users).where(eq(schema.users.email, email)).get();
+  if (existing) {
+    return c.json({ error: { code: 'CONFLICT', message: 'User email already exists' } }, 409);
+  }
+
+  const now = nowSec();
+  const userId = randomId(21);
+  await db.insert(schema.users).values({
+    id: userId,
+    email,
+    displayName: input.displayName,
+    role: 'viewer',
+    locale: input.locale,
+    invitedBy: admin.id,
+    createdAt: now,
+    lastLoginAt: null,
+    disabledAt: null,
+  });
+
+  if (input.groupIds.length > 0) {
+    const validGroups = await db
+      .select({ id: schema.groups.id })
+      .from(schema.groups)
+      .where(inArray(schema.groups.id, input.groupIds))
+      .all();
+    if (validGroups.length > 0) {
+      await db.insert(schema.groupMembers).values(
+        validGroups.map((g) => ({ groupId: g.id, userId, addedAt: now })),
+      );
+    }
+  }
+
+  const { rawToken, expiresAt } = await createAuthToken(db, userId, 'invite');
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+  const inviteUrl = `${origin}/api/auth/verify?token=${encodeURIComponent(rawToken)}`;
+
+  let emailResult: EmailSendResult = { sent: false };
+  if (input.sendEmail) {
+    const siteNameRow = await db
+      .select()
+      .from(schema.siteSettings)
+      .where(eq(schema.siteSettings.key, 'site_name'))
+      .get();
+    emailResult = await sendMagicLinkEmail(c.env, {
+      to: email,
+      displayName: input.displayName,
+      verifyUrl: inviteUrl,
+      purpose: 'invite',
+      locale: input.locale,
+      siteName: siteNameRow?.value || c.env.SITE_NAME || 'Skali',
+    });
+  }
+
+  const created = await db.select().from(schema.users).where(eq(schema.users.id, userId)).get();
+  return c.json(
+    {
+      data: {
+        user: { ...created, groupIds: input.groupIds },
+        inviteUrl,
+        inviteExpiresAt: expiresAt,
+        emailSent: emailResult.sent,
+        emailError: emailResult.error,
+      },
+    },
+    201,
+  );
+});
+
+const patchUserSchema = z.object({
+  displayName: z.string().trim().min(1).max(120).optional(),
+  locale: z.enum(['fr', 'en']).optional(),
+  groupIds: z.array(z.string()).max(50).optional(),
+  disabled: z.boolean().optional(),
+});
+
+adminRoutes.patch('/users/:id', zValidator('json', patchUserSchema), async (c) => {
+  const userId = c.req.param('id');
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const existing = await db.select().from(schema.users).where(eq(schema.users.id, userId)).get();
+  if (!existing) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'User not found' } }, 404);
+  }
+
+  const now = nowSec();
+  await db
+    .update(schema.users)
+    .set({
+      displayName: input.displayName ?? existing.displayName,
+      locale: input.locale ?? existing.locale,
+      disabledAt:
+        input.disabled === undefined ? existing.disabledAt : input.disabled ? now : null,
+    })
+    .where(eq(schema.users.id, userId));
+
+  if (input.groupIds !== undefined) {
+    await db.delete(schema.groupMembers).where(eq(schema.groupMembers.userId, userId));
+    if (input.groupIds.length > 0) {
+      await db.insert(schema.groupMembers).values(
+        [...new Set(input.groupIds)].map((gid) => ({ groupId: gid, userId, addedAt: now })),
+      );
+    }
+  }
+
+  return c.json({ data: { ok: true } });
+});
+
+adminRoutes.post('/users/:id/invite-link', async (c) => {
+  const userId = c.req.param('id');
+  const db = c.get('db');
+  const target = await db.select().from(schema.users).where(eq(schema.users.id, userId)).get();
+  if (!target) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'User not found' } }, 404);
+  }
+  const { rawToken, expiresAt } = await createAuthToken(db, userId, 'invite');
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+  const inviteUrl = `${origin}/api/auth/verify?token=${encodeURIComponent(rawToken)}`;
+  return c.json({ data: { inviteUrl, expiresAt } });
+});
+
+adminRoutes.delete('/users/:id', async (c) => {
+  const userId = c.req.param('id');
+  const admin = c.get('user')!;
+  if (userId === admin.id) {
+    return c.json({ error: { code: 'BAD_REQUEST', message: 'Cannot delete yourself' } }, 400);
+  }
+  await c.get('db').delete(schema.users).where(eq(schema.users.id, userId));
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// Share links (revocable secret links without account)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/share-links', async (c) => {
+  const db = c.get('db');
+  const links = await db
+    .select()
+    .from(schema.shareLinks)
+    .orderBy(desc(schema.shareLinks.createdAt))
+    .all();
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+
+  return c.json({
+    data: {
+      shareLinks: links.map((l) => ({
+        ...l,
+        url: `${origin}/s/${l.token}`,
+      })),
+    },
+  });
+});
+
+const createShareLinkSchema = z.object({
+  targetType: z.enum(['video', 'collection']),
+  targetId: z.string().min(1).max(40),
+  label: z.string().trim().max(120).optional().default(''),
+  expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+});
+
+adminRoutes.post('/share-links', zValidator('json', createShareLinkSchema), async (c) => {
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const admin = c.get('user')!;
+  const now = nowSec();
+  const id = randomId(16);
+  const token = randomTokenHex(24); // 192 bits of entropy
+  const expiresAt = input.expiresInDays ? now + input.expiresInDays * 86400 : null;
+
+  await db.insert(schema.shareLinks).values({
+    id,
+    token,
+    label: input.label,
+    targetType: input.targetType,
+    targetId: input.targetId,
+    createdBy: admin.id,
+    expiresAt,
+    revokedAt: null,
+    viewsCount: 0,
+    createdAt: now,
+  });
+
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+  return c.json(
+    {
+      data: {
+        shareLink: {
+          id,
+          token,
+          url: `${origin}/s/${token}`,
+          label: input.label,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          expiresAt,
+          revokedAt: null,
+          viewsCount: 0,
+          createdAt: now,
+        },
+      },
+    },
+    201,
+  );
+});
+
+adminRoutes.delete('/share-links/:id', async (c) => {
+  const linkId = c.req.param('id');
+  await c
+    .get('db')
+    .update(schema.shareLinks)
+    .set({ revokedAt: nowSec() })
+    .where(eq(schema.shareLinks.id, linkId));
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// API Keys (revocable, multi-instance desktop/CLI/MCP)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/api-keys', async (c) => {
+  const db = c.get('db');
+  const rows = await db
+    .select({
+      id: schema.apiKeys.id,
+      name: schema.apiKeys.name,
+      keyPrefix: schema.apiKeys.keyPrefix,
+      scopes: schema.apiKeys.scopes,
+      lastUsedAt: schema.apiKeys.lastUsedAt,
+      revokedAt: schema.apiKeys.revokedAt,
+      createdAt: schema.apiKeys.createdAt,
+    })
+    .from(schema.apiKeys)
+    .orderBy(desc(schema.apiKeys.createdAt))
+    .all();
+
+  return c.json({ data: { apiKeys: rows } });
+});
+
+const createApiKeySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  scopes: z.array(z.string()).optional().default(['upload', 'videos:write']),
+});
+
+adminRoutes.post('/api-keys', zValidator('json', createApiKeySchema), async (c) => {
+  const { name, scopes } = c.req.valid('json');
+  const created = await createApiKey(c.get('db'), c.get('user')!.id, name, scopes);
+  return c.json({ data: { apiKey: created } }, 201);
+});
+
+adminRoutes.delete('/api-keys/:id', async (c) => {
+  await c
+    .get('db')
+    .update(schema.apiKeys)
+    .set({ revokedAt: nowSec() })
+    .where(eq(schema.apiKeys.id, c.req.param('id')));
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// Site settings
+// ---------------------------------------------------------------------------
+
+const settingsSchema = z.object({
+  siteName: z.string().trim().min(1).max(80).optional(),
+  defaultLocale: z.enum(['fr', 'en']).optional(),
+  tagline: z.string().max(240).optional(),
+});
+
+adminRoutes.put('/settings', zValidator('json', settingsSchema), async (c) => {
+  const input = c.req.valid('json');
+  const db = c.get('db');
+  const now = nowSec();
+
+  const entries: Array<[string, string]> = [];
+  if (input.siteName !== undefined) entries.push(['site_name', input.siteName]);
+  if (input.defaultLocale !== undefined) entries.push(['default_locale', input.defaultLocale]);
+  if (input.tagline !== undefined) entries.push(['tagline', input.tagline]);
+
+  for (const [key, value] of entries) {
+    await db
+      .insert(schema.siteSettings)
+      .values({ key, value, updatedAt: now })
+      .onConflictDoUpdate({
+        target: schema.siteSettings.key,
+        set: { value, updatedAt: now },
+      });
+  }
+
+  return c.json({ data: { ok: true } });
+});

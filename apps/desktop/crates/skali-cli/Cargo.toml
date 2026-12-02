@@ -1,0 +1,18 @@
+[package]
+name = "skali-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skali"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+skali-core = { path = "../skali-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

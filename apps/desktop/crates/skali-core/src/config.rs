@@ -1,0 +1,140 @@
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::encode::{EncodePreset, HwAccelPreference};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Fr,
+    En,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceConfig {
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub language: Language,
+    #[serde(default)]
+    pub default_preset: EncodePreset,
+    #[serde(default)]
+    pub hw_accel: HwAccelPreference,
+    #[serde(default)]
+    pub custom_ffmpeg_path: Option<PathBuf>,
+    #[serde(default)]
+    pub custom_ffprobe_path: Option<PathBuf>,
+    #[serde(default)]
+    pub active_instance: Option<String>,
+    #[serde(default)]
+    pub instances: Vec<InstanceConfig>,
+    #[serde(default = "default_upload_concurrency")]
+    pub upload_concurrency: usize,
+}
+
+fn default_upload_concurrency() -> usize {
+    6
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::Fr,
+            default_preset: EncodePreset::Auto4k,
+            hw_accel: HwAccelPreference::Auto,
+            custom_ffmpeg_path: None,
+            custom_ffprobe_path: None,
+            active_instance: None,
+            instances: Vec::new(),
+            upload_concurrency: default_upload_concurrency(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn project_dirs() -> Result<ProjectDirs> {
+        ProjectDirs::from("org", "skali", "skali")
+            .context("Could not determine OS config/data directories")
+    }
+
+    pub fn config_path() -> Result<PathBuf> {
+        let dirs = Self::project_dirs()?;
+        Ok(dirs.config_dir().join("config.toml"))
+    }
+
+    pub fn data_dir() -> Result<PathBuf> {
+        let dirs = Self::project_dirs()?;
+        Ok(dirs.data_local_dir().to_path_buf())
+    }
+
+    pub fn load() -> Result<Self> {
+        let path = Self::config_path()?;
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed reading config at {}", path.display()))?;
+        let cfg: Self = toml::from_str(&raw)
+            .with_context(|| format!("Invalid TOML config at {}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = Self::config_path()?;
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let serialized = toml::to_string_pretty(self)?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, serialized)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn active_instance_config(&self) -> Option<&InstanceConfig> {
+        if let Some(name) = &self.active_instance
+            && let Some(found) = self.instances.iter().find(|i| &i.name == name)
+        {
+            return Some(found);
+        }
+        self.instances.first()
+    }
+
+    pub fn upsert_instance(&mut self, mut instance: InstanceConfig) {
+        instance.base_url = instance.base_url.trim_end_matches('/').to_string();
+        if let Some(existing) = self.instances.iter_mut().find(|i| i.name == instance.name) {
+            *existing = instance.clone();
+        } else {
+            self.instances.push(instance.clone());
+        }
+        if self.active_instance.is_none() {
+            self.active_instance = Some(instance.name);
+        }
+    }
+
+    pub fn remove_instance(&mut self, name: &str) -> bool {
+        let before = self.instances.len();
+        self.instances.retain(|i| i.name != name);
+        if self.active_instance.as_deref() == Some(name) {
+            self.active_instance = self.instances.first().map(|i| i.name.clone());
+        }
+        self.instances.len() != before
+    }
+}

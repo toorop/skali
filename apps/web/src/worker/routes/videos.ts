@@ -1,0 +1,497 @@
+import { zValidator } from '@hono/zod-validator';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import * as schema from '../db/schema';
+import type { AppBindings } from '../env';
+import { nowSec, randomId } from '../lib/crypto';
+import { requireAuth } from '../middleware/guards';
+import {
+  canPlayVideo,
+  canViewVideoMetadata,
+  getAccessibleVideoIds,
+  resolveShareLink,
+} from '../services/access';
+import { buildMediaUrl, issueMediaToken } from '../services/playback';
+
+export const videoRoutes = new Hono<AppBindings>();
+
+export async function formatVideoSummary(
+  video: typeof schema.videos.$inferSelect,
+  secret: string,
+  videoTagNames: string[],
+) {
+  let thumbnailUrl: string | null = null;
+  if (video.selectedThumbnailKey && secret) {
+    const rel = video.selectedThumbnailKey.replace(/^videos\/[^/]+\//, '');
+    const tok = await issueMediaToken(
+      secret,
+      video.id,
+      video.mediaVersion,
+      video.visibility === 'public',
+      'thumb',
+    );
+    thumbnailUrl = buildMediaUrl(video.id, tok.token, rel);
+  }
+
+  return {
+    id: video.id,
+    title: video.title,
+    description: video.description,
+    visibility: video.visibility,
+    uploadStatus: video.uploadStatus,
+    durationSec: video.durationSec,
+    width: video.width,
+    height: video.height,
+    fps: video.fps,
+    recordedAt: video.recordedAt,
+    publishedAt: video.publishedAt,
+    allowComments: video.allowComments,
+    allowEmbed: video.allowEmbed,
+    thumbnailUrl,
+    tags: videoTagNames,
+    createdAt: video.createdAt,
+    updatedAt: video.updatedAt,
+  };
+}
+
+/**
+ * List videos accessible to the current actor (supports collection, tag, visibility and sort).
+ */
+videoRoutes.get('/', async (c) => {
+  const db = c.get('db');
+  const user = c.get('user');
+
+  const collectionSlug = c.req.query('collection')?.trim();
+  const tagSlug = c.req.query('tag')?.trim();
+  const visibilityFilter = c.req.query('visibility')?.trim();
+  const sort = c.req.query('sort') || 'recorded_desc';
+  const limit = Math.min(Math.max(Number.parseInt(c.req.query('limit') || '48', 10) || 48, 1), 100);
+  const offset = Math.max(Number.parseInt(c.req.query('offset') || '0', 10) || 0, 0);
+
+  const accessibleIds = await getAccessibleVideoIds(c.env.DB, user);
+  if (accessibleIds && accessibleIds.size === 0) {
+    return c.json({ data: { videos: [], total: 0 } });
+  }
+
+  let candidateIds: Set<string> | null = accessibleIds;
+
+  if (collectionSlug) {
+    const col = await db
+      .select()
+      .from(schema.collections)
+      .where(eq(schema.collections.slug, collectionSlug))
+      .get();
+    if (!col) {
+      return c.json({ data: { videos: [], total: 0 } });
+    }
+    const cvRows = await db
+      .select({ videoId: schema.collectionVideos.videoId })
+      .from(schema.collectionVideos)
+      .where(eq(schema.collectionVideos.collectionId, col.id))
+      .all();
+    const colVideoSet = new Set(cvRows.map((r) => r.videoId));
+    candidateIds = candidateIds
+      ? new Set([...candidateIds].filter((id) => colVideoSet.has(id)))
+      : colVideoSet;
+  }
+
+  if (tagSlug) {
+    const tag = await db.select().from(schema.tags).where(eq(schema.tags.slug, tagSlug)).get();
+    if (!tag) {
+      return c.json({ data: { videos: [], total: 0 } });
+    }
+    const vtRows = await db
+      .select({ videoId: schema.videoTags.videoId })
+      .from(schema.videoTags)
+      .where(eq(schema.videoTags.tagId, tag.id))
+      .all();
+    const tagVideoSet = new Set(vtRows.map((r) => r.videoId));
+    candidateIds = candidateIds
+      ? new Set([...candidateIds].filter((id) => tagVideoSet.has(id)))
+      : tagVideoSet;
+  }
+
+  if (candidateIds && candidateIds.size === 0) {
+    return c.json({ data: { videos: [], total: 0 } });
+  }
+
+  const allVideos = candidateIds
+    ? await db
+        .select()
+        .from(schema.videos)
+        .where(inArray(schema.videos.id, [...candidateIds]))
+        .all()
+    : await db.select().from(schema.videos).all();
+
+  let filtered = allVideos;
+  if (user?.role === 'admin' && visibilityFilter && visibilityFilter !== 'all') {
+    filtered = filtered.filter((v) => v.visibility === visibilityFilter);
+  } else if (user?.role !== 'admin') {
+    filtered = filtered.filter((v) => v.uploadStatus === 'ready' && v.visibility !== 'draft');
+  } else if (!visibilityFilter) {
+    // Default catalog view hides drafts unless explicitly filtered in admin
+    filtered = filtered.filter((v) => v.uploadStatus === 'ready' && v.visibility !== 'draft');
+  }
+
+  // Sort
+  filtered.sort((a, b) => {
+    if (sort === 'recorded_asc') {
+      const da = a.recordedAt || new Date(a.createdAt * 1000).toISOString();
+      const dbStr = b.recordedAt || new Date(b.createdAt * 1000).toISOString();
+      return da.localeCompare(dbStr);
+    }
+    if (sort === 'created_desc') {
+      return b.createdAt - a.createdAt;
+    }
+    // default: recorded_desc
+    const da = a.recordedAt || new Date(a.createdAt * 1000).toISOString();
+    const dbStr = b.recordedAt || new Date(b.createdAt * 1000).toISOString();
+    return dbStr.localeCompare(da);
+  });
+
+  const total = filtered.length;
+  const page = filtered.slice(offset, offset + limit);
+
+  // Batch load tags for page
+  const pageIds = page.map((v) => v.id);
+  const tagMap = new Map<string, string[]>();
+  if (pageIds.length > 0) {
+    const tagRows = await db
+      .select({ videoId: schema.videoTags.videoId, name: schema.tags.name })
+      .from(schema.videoTags)
+      .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
+      .where(inArray(schema.videoTags.videoId, pageIds))
+      .all();
+    for (const r of tagRows) {
+      const list = tagMap.get(r.videoId) ?? [];
+      list.push(r.name);
+      tagMap.set(r.videoId, list);
+    }
+  }
+
+  const summaries = await Promise.all(
+    page.map((v) => formatVideoSummary(v, c.env.PLAYBACK_HMAC_SECRET, tagMap.get(v.id) ?? [])),
+  );
+
+  return c.json({ data: { videos: summaries, total } });
+});
+
+/**
+ * List all tags used by videos accessible to the current actor.
+ */
+videoRoutes.get('/tags', async (c) => {
+  const db = c.get('db');
+  const accessibleIds = await getAccessibleVideoIds(c.env.DB, c.get('user'));
+
+  if (accessibleIds && accessibleIds.size === 0) {
+    return c.json({ data: { tags: [] } });
+  }
+
+  const rows = accessibleIds
+    ? await db
+        .select({ id: schema.tags.id, name: schema.tags.name, slug: schema.tags.slug })
+        .from(schema.videoTags)
+        .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
+        .where(inArray(schema.videoTags.videoId, [...accessibleIds]))
+        .all()
+    : await db.select().from(schema.tags).all();
+
+  const dedup = new Map<string, { id: string; name: string; slug: string }>();
+  for (const r of rows) {
+    dedup.set(r.id, r);
+  }
+  const sorted = [...dedup.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return c.json({ data: { tags: sorted } });
+});
+
+/**
+ * Get video details (metadata, chapters, tags, collections, watch progress).
+ */
+videoRoutes.get('/:id', async (c) => {
+  const videoId = c.req.param('id');
+  const shareToken = c.req.query('share');
+  const db = c.get('db');
+  const user = c.get('user');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const shareCtx = await resolveShareLink(db, shareToken);
+  const allowed = await canViewVideoMetadata(db, user, video, shareCtx);
+  if (!allowed) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, user ? 403 : 401);
+  }
+
+  const [chapters, tagRows, colRows, progressRow] = await Promise.all([
+    db
+      .select()
+      .from(schema.videoChapters)
+      .where(eq(schema.videoChapters.videoId, videoId))
+      .orderBy(asc(schema.videoChapters.startSec))
+      .all(),
+    db
+      .select({ id: schema.tags.id, name: schema.tags.name, slug: schema.tags.slug })
+      .from(schema.videoTags)
+      .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
+      .where(eq(schema.videoTags.videoId, videoId))
+      .all(),
+    db
+      .select({
+        id: schema.collections.id,
+        slug: schema.collections.slug,
+        title: schema.collections.title,
+      })
+      .from(schema.collectionVideos)
+      .innerJoin(schema.collections, eq(schema.collections.id, schema.collectionVideos.collectionId))
+      .where(eq(schema.collectionVideos.videoId, videoId))
+      .all(),
+    user
+      ? db
+          .select()
+          .from(schema.watchProgress)
+          .where(and(eq(schema.watchProgress.userId, user.id), eq(schema.watchProgress.videoId, videoId)))
+          .get()
+      : Promise.resolve(undefined),
+  ]);
+
+  const summary = await formatVideoSummary(
+    video,
+    c.env.PLAYBACK_HMAC_SECRET,
+    tagRows.map((t) => t.name),
+  );
+
+  // Expose auto thumbnails with signed URLs when admin is viewing
+  let autoThumbnails: Array<{ key: string; url: string }> | undefined;
+  if (user?.role === 'admin') {
+    let keys: string[] = [];
+    try {
+      keys = JSON.parse(video.autoThumbnailsJson) as string[];
+    } catch {
+      keys = [];
+    }
+    const tok = await issueMediaToken(
+      c.env.PLAYBACK_HMAC_SECRET,
+      video.id,
+      video.mediaVersion,
+      video.visibility === 'public',
+      'thumb',
+    );
+    autoThumbnails = keys.map((k) => ({
+      key: k,
+      url: buildMediaUrl(video.id, tok.token, k.replace(/^videos\/[^/]+\//, '')),
+    }));
+  }
+
+  return c.json({
+    data: {
+      video: {
+        ...summary,
+        selectedThumbnailKey: user?.role === 'admin' ? video.selectedThumbnailKey : undefined,
+        autoThumbnails,
+        chapters: chapters.map((ch) => ({
+          id: ch.id,
+          startSec: ch.startSec,
+          title: ch.title,
+        })),
+        tagItems: tagRows,
+        collections: colRows,
+        progress: progressRow
+          ? { positionSec: progressRow.positionSec, completed: progressRow.completed }
+          : null,
+      },
+    },
+  });
+});
+
+/**
+ * Decoupled playback authorization endpoint.
+ * Issues a stateless HMAC token for `/media/:videoId/:token/...`.
+ * V2 extension point for paywalls / x402 (`HTTP 402 Payment Required`).
+ */
+videoRoutes.post('/:id/playback', async (c) => {
+  const videoId = c.req.param('id');
+  const shareToken = c.req.query('share');
+  const db = c.get('db');
+  const user = c.get('user');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const shareCtx = await resolveShareLink(db, shareToken);
+  const playable = await canPlayVideo(db, user, video, shareCtx);
+  if (!playable) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Playback not authorized' } }, user ? 403 : 401);
+  }
+
+  const isPublic = video.visibility === 'public';
+  const issued = await issueMediaToken(
+    c.env.PLAYBACK_HMAC_SECRET,
+    video.id,
+    video.mediaVersion,
+    isPublic,
+    'play',
+  );
+
+  const masterUrl = buildMediaUrl(video.id, issued.token, 'hls/master.m3u8');
+  const spriteVttUrl = video.spriteVttKey
+    ? buildMediaUrl(video.id, issued.token, 'sprite/sprite.vtt')
+    : null;
+
+  return c.json({
+    data: {
+      masterUrl,
+      spriteVttUrl,
+      expiresAt: issued.expiresAt,
+      mode: issued.mode,
+    },
+  });
+});
+
+const progressSchema = z.object({
+  positionSec: z.number().min(0).max(86400 * 7),
+  completed: z.boolean().optional().default(false),
+});
+
+videoRoutes.put('/:id/progress', requireAuth, zValidator('json', progressSchema), async (c) => {
+  const videoId = c.req.param('id');
+  const { positionSec, completed } = c.req.valid('json');
+  const user = c.get('user')!;
+  const db = c.get('db');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const now = nowSec();
+  await db
+    .insert(schema.watchProgress)
+    .values({
+      userId: user.id,
+      videoId,
+      positionSec,
+      completed,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [schema.watchProgress.userId, schema.watchProgress.videoId],
+      set: { positionSec, completed, updatedAt: now },
+    });
+
+  return c.json({ data: { ok: true } });
+});
+
+videoRoutes.get('/:id/comments', async (c) => {
+  const videoId = c.req.param('id');
+  const shareToken = c.req.query('share');
+  const db = c.get('db');
+  const user = c.get('user');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const shareCtx = await resolveShareLink(db, shareToken);
+  if (!(await canViewVideoMetadata(db, user, video, shareCtx))) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, user ? 403 : 401);
+  }
+
+  const rows = await db
+    .select({
+      id: schema.comments.id,
+      body: schema.comments.body,
+      createdAt: schema.comments.createdAt,
+      updatedAt: schema.comments.updatedAt,
+      userId: schema.users.id,
+      authorName: schema.users.displayName,
+    })
+    .from(schema.comments)
+    .innerJoin(schema.users, eq(schema.users.id, schema.comments.userId))
+    .where(and(eq(schema.comments.videoId, videoId), isNull(schema.comments.deletedAt)))
+    .orderBy(desc(schema.comments.createdAt))
+    .all();
+
+  return c.json({ data: { comments: rows } });
+});
+
+const commentSchema = z.object({
+  body: z.string().trim().min(1).max(4000),
+});
+
+videoRoutes.post('/:id/comments', requireAuth, zValidator('json', commentSchema), async (c) => {
+  const videoId = c.req.param('id');
+  const { body } = c.req.valid('json');
+  const db = c.get('db');
+  const user = c.get('user')!;
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+  if (!video.allowComments) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Comments are disabled' } }, 403);
+  }
+  if (!(await canViewVideoMetadata(db, user, video, null))) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, 403);
+  }
+
+  const now = nowSec();
+  const id = randomId(16);
+  await db.insert(schema.comments).values({
+    id,
+    videoId,
+    userId: user.id,
+    body,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  });
+
+  return c.json(
+    {
+      data: {
+        comment: {
+          id,
+          body,
+          createdAt: now,
+          updatedAt: now,
+          userId: user.id,
+          authorName: user.displayName,
+        },
+      },
+    },
+    201,
+  );
+});
+
+videoRoutes.delete('/:id/comments/:commentId', requireAuth, async (c) => {
+  const commentId = c.req.param('commentId');
+  const db = c.get('db');
+  const user = c.get('user')!;
+
+  const comment = await db
+    .select()
+    .from(schema.comments)
+    .where(eq(schema.comments.id, commentId))
+    .get();
+
+  if (!comment || comment.deletedAt !== null) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Comment not found' } }, 404);
+  }
+  if (user.role !== 'admin' && comment.userId !== user.id) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Cannot delete this comment' } }, 403);
+  }
+
+  await db
+    .update(schema.comments)
+    .set({ deletedAt: nowSec() })
+    .where(eq(schema.comments.id, commentId));
+
+  return c.json({ data: { ok: true } });
+});

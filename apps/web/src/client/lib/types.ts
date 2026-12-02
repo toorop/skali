@@ -1,0 +1,121 @@
+export type Visibility = 'draft' | 'private' | 'restricted' | 'public';
+
+export interface UserInfo {
+  id: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'viewer';
+  locale: 'fr' | 'en';
+}
+
+export interface SiteInfo {
+  name: string;
+  defaultLocale: 'fr' | 'en';
+  tagline: string;
+}
+
+export interface VideoSummary {
+  id: string;
+  title: string;
+  description: string;
+  visibility: Visibility;
+  uploadStatus: 'uploading' | 'ready' | 'failed';
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  recordedAt: string | null;
+  publishedAt: number | null;
+  allowComments: boolean;
+  allowEmbed: boolean;
+  thumbnailUrl: string | null;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VideoChapter {
+  id?: string;
+  startSec: number;
+  title: string;
+}
+
+export interface VideoDetail extends VideoSummary {
+  selectedThumbnailKey?: string | null;
+  autoThumbnails?: Array<{ key: string; url: string }>;
+  chapters: VideoChapter[];
+  tagItems: Array<{ id: string; name: string; slug: string }>;
+  collections: Array<{ id: string; slug: string; title: string }>;
+  progress: { positionSec: number; completed: boolean } | null;
+}
+
+export interface PlaybackInfo {
+  masterUrl: string;
+  spriteVttUrl: string | null;
+  expiresAt: number;
+  mode: 'p' | 'r';
+}
+
+export interface CommentItem {
+  id: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+  userId: string;
+  authorName: string;
+}
+
+export interface CollectionItem {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  visibility: 'private' | 'restricted' | 'public';
+  videoCount?: number;
+  userIds?: string[];
+  groupIds?: string[];
+  videoIds?: string[];
+}
+
+export interface TagItem {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface GroupItem {
+  id: string;
+  name: string;
+  description: string;
+  memberUserIds: string[];
+}
+
+export interface AdminUserItem extends UserInfo {
+  groupIds: string[];
+  createdAt: number;
+  lastLoginAt: number | null;
+  disabledAt: number | null;
+}
+
+export interface ShareLinkItem {
+  id: string;
+  token: string;
+  url: string;
+  label: string;
+  targetType: 'video' | 'collection';
+  targetId: string;
+  expiresAt: number | null;
+  revokedAt: number | null;
+  viewsCount: number;
+  createdAt: number;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+  createdAt: number;
+}
