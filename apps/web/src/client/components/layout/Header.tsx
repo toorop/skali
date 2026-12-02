@@ -13,10 +13,22 @@ export function Header() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const urlQuery = location.pathname === '/' ? searchParams.get('q') || '' : '';
+  const isAdminPage = location.pathname.startsWith('/admin');
+  const urlQuery = location.pathname === '/' || isAdminPage ? searchParams.get('q') || '' : '';
   const [query, setQuery] = useState(urlQuery);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const userEditedRef = useRef(false);
+
+  const buildSearchTarget = (trimmed: string) => {
+    if (isAdminPage) {
+      const next = new URLSearchParams(searchParams);
+      if (trimmed) next.set('q', trimmed);
+      else next.delete('q');
+      const qs = next.toString();
+      return qs ? `/admin?${qs}` : '/admin';
+    }
+    return trimmed ? `/?q=${encodeURIComponent(trimmed)}` : '/';
+  };
 
   // Keep header input synced when URL query changes externally (e.g. clear pill or nav)
   useEffect(() => {
@@ -32,19 +44,19 @@ export function Header() {
     if (trimmed === urlQuery.trim()) return;
 
     if (!trimmed) {
-      if (location.pathname === '/' && urlQuery) {
-        navigate('/', { replace: true });
+      if ((location.pathname === '/' || isAdminPage) && urlQuery) {
+        navigate(buildSearchTarget(''), { replace: true });
       }
       return;
     }
 
     const timer = window.setTimeout(() => {
-      navigate(`/?q=${encodeURIComponent(trimmed)}`, {
-        replace: location.pathname === '/',
+      navigate(buildSearchTarget(trimmed), {
+        replace: location.pathname === '/' || isAdminPage,
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [query, urlQuery, location.pathname, navigate]);
+  }, [query, urlQuery, location.pathname, isAdminPage, navigate, searchParams]);
 
   // Re-show the draft notice if the number of pending drafts increases
   useEffect(() => {
@@ -56,16 +68,16 @@ export function Header() {
   const onSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
-    navigate(q ? `/?q=${encodeURIComponent(q)}` : '/', {
-      replace: location.pathname === '/',
+    navigate(buildSearchTarget(q), {
+      replace: location.pathname === '/' || isAdminPage,
     });
   };
 
   const clearSearch = () => {
     userEditedRef.current = false;
     setQuery('');
-    if (location.pathname === '/' && urlQuery) {
-      navigate('/', { replace: true });
+    if ((location.pathname === '/' || isAdminPage) && urlQuery) {
+      navigate(buildSearchTarget(''), { replace: true });
     }
   };
 
@@ -130,7 +142,7 @@ export function Header() {
                 userEditedRef.current = true;
                 setQuery(e.target.value);
               }}
-              placeholder={t('nav.searchPlaceholder')}
+              placeholder={isAdminPage ? t('admin.searchPlaceholder') : t('nav.searchPlaceholder')}
               className="w-full rounded-md border bg-[var(--surface)] py-1.5 pr-8 pl-9 text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-1 focus:ring-[var(--muted)]"
             />
             {query && (

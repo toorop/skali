@@ -127,6 +127,8 @@
     "tagline": "Share tagline (optional)",
     "taglinePlaceholder": "Video gallery",
     "taglineHint": "Short text displayed on the site's default OpenGraph share card (max 80 chars).",
-    "defaultLocale": "Default language"
+    "defaultLocale": "Default language",
+    "searchPlaceholder": "Filter videos to edit (title, tag…)",
+    "filterAll": "All"
   }
 }

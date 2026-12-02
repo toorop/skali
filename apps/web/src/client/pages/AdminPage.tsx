@@ -6,11 +6,13 @@ import {
   KeyRound,
   Link2,
   Plus,
+  Search,
   Settings,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { VideoEditorPanel } from '../components/admin/VideoEditorPanel';
 import { ShareDialog } from '../components/video/ShareDialog';
@@ -29,6 +31,14 @@ import type {
 } from '../lib/types';
 
 type AdminTab = 'videos' | 'collections' | 'users' | 'shares' | 'keys' | 'settings';
+type VisibilityFilter = 'all' | 'draft' | 'public' | 'restricted' | 'private';
+
+function normalizeForFilter(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
 
 export function AdminPage() {
   const { t, locale } = useI18n();
@@ -36,9 +46,11 @@ export function AdminPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [tab, setTab] = useState<AdminTab>('videos');
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('all');
   const [editingVideoId, setEditingVideoId] = useState<string | null>(
     searchParams.get('video'),
   );
+  const adminQuery = (searchParams.get('q') || '').trim();
 
   const [videos, setVideos] = useState<VideoSummary[]>([]);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
@@ -81,7 +93,29 @@ export function AdminPage() {
       setTab('videos');
       setEditingVideoId(vid);
     }
+    if ((searchParams.get('q') || '').trim()) {
+      setTab('videos');
+    }
   }, [searchParams]);
+
+  const filteredVideos = useMemo(() => {
+    const tokens = normalizeForFilter(adminQuery).split(/\s+/).filter(Boolean);
+    return videos.filter((v) => {
+      if (visibilityFilter !== 'all' && v.visibility !== visibilityFilter) return false;
+      if (tokens.length === 0) return true;
+      const haystack = normalizeForFilter(
+        `${v.title} ${v.description || ''} ${(v.tags ?? []).join(' ')} ${v.recordedAt || ''}`,
+      );
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [videos, adminQuery, visibilityFilter]);
+
+  const setAdminParam = (key: 'video' | 'q', value: string | null) => {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSearchParams(next, { replace: key === 'q' });
+  };
 
   const loadAll = useCallback(async () => {
     if (user?.role !== 'admin') return;
@@ -280,7 +314,7 @@ export function AdminPage() {
 
       {/* TAB: VIDEOS */}
       {tab === 'videos' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {editingVideoId && (
             <VideoEditorPanel
               videoId={editingVideoId}
@@ -289,7 +323,7 @@ export function AdminPage() {
               users={users}
               onClose={() => {
                 setEditingVideoId(null);
-                setSearchParams({});
+                setAdminParam('video', null);
               }}
               onSaved={() => {
                 void loadAll();
@@ -297,12 +331,101 @@ export function AdminPage() {
               }}
               onDeleted={() => {
                 setEditingVideoId(null);
-                setSearchParams({});
+                setAdminParam('video', null);
                 void loadAll();
                 void refreshAuth();
               }}
             />
           )}
+
+          {/* Quick visibility filters + mobile search + active search count */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: t('admin.filterAll'), count: videos.length },
+                  {
+                    id: 'draft',
+                    label: t('visibility.draft'),
+                    count: videos.filter((v) => v.visibility === 'draft').length,
+                  },
+                  {
+                    id: 'public',
+                    label: t('visibility.public'),
+                    count: videos.filter((v) => v.visibility === 'public').length,
+                  },
+                  {
+                    id: 'restricted',
+                    label: t('visibility.restricted'),
+                    count: videos.filter((v) => v.visibility === 'restricted').length,
+                  },
+                  {
+                    id: 'private',
+                    label: t('visibility.private'),
+                    count: videos.filter((v) => v.visibility === 'private').length,
+                  },
+                ] as Array<{ id: VisibilityFilter; label: string; count: number }>
+              ).map((pill) => {
+                const active = visibilityFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setVisibilityFilter(pill.id)}
+                    className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
+                        : 'bg-[var(--surface)] text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="tabular-nums opacity-75">{pill.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative md:hidden">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                <input
+                  type="text"
+                  value={searchParams.get('q') || ''}
+                  onChange={(e) => setAdminParam('q', e.target.value || null)}
+                  placeholder={t('admin.searchPlaceholder')}
+                  className="w-52 rounded-md border bg-[var(--surface)] py-1 pr-7 pl-8 text-xs text-[var(--fg)] placeholder:text-[var(--muted)]"
+                />
+                {adminQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminParam('q', null)}
+                    aria-label={t('common.close')}
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-[var(--muted)] hover:text-[var(--fg)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              {(adminQuery || visibilityFilter !== 'all') && (
+                <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                  <span className="tabular-nums">
+                    {filteredVideos.length} / {videos.length}
+                  </span>
+                  {adminQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminParam('q', null)}
+                      className="flex items-center gap-1 rounded border bg-[var(--surface)] px-2 py-0.5 text-[11px] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+                    >
+                      <span>« {adminQuery} »</span>
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
 
           <div className="overflow-x-auto rounded-lg border bg-[var(--surface)]">
             <table className="w-full text-left text-xs">
@@ -316,7 +439,7 @@ export function AdminPage() {
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {videos.map((v) => {
+                {filteredVideos.map((v) => {
                   const isEditing = editingVideoId === v.id;
                   const statusLabel = t(`admin.uploadStatus.${v.uploadStatus}`);
                   return (
@@ -370,7 +493,7 @@ export function AdminPage() {
                             type="button"
                             onClick={() => {
                               setEditingVideoId(v.id);
-                              setSearchParams({ video: v.id });
+                              setAdminParam('video', v.id);
                             }}
                             className="rounded-md border px-2.5 py-1 text-xs hover:bg-[var(--surface-hover)]"
                           >
@@ -381,7 +504,7 @@ export function AdminPage() {
                     </tr>
                   );
                 })}
-                {videos.length === 0 && (
+                {filteredVideos.length === 0 && (
                   <tr>
                     <td colSpan={5} className="px-4 py-10 text-center text-[var(--muted)]">
                       {t('common.noResults')}

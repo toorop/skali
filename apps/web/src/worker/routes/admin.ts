@@ -21,11 +21,21 @@ adminRoutes.use('*', requireAdmin);
 
 adminRoutes.get('/videos', async (c) => {
   const db = c.get('db');
-  const rows = await db
-    .select()
-    .from(schema.videos)
-    .orderBy(desc(schema.videos.createdAt))
-    .all();
+  const [rows, tagLinks] = await Promise.all([
+    db.select().from(schema.videos).orderBy(desc(schema.videos.createdAt)).all(),
+    db
+      .select({ videoId: schema.videoTags.videoId, name: schema.tags.name })
+      .from(schema.videoTags)
+      .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
+      .all(),
+  ]);
+
+  const tagsByVideo = new Map<string, string[]>();
+  for (const tl of tagLinks) {
+    const list = tagsByVideo.get(tl.videoId) ?? [];
+    list.push(tl.name);
+    tagsByVideo.set(tl.videoId, list);
+  }
 
   const items = await Promise.all(
     rows.map(async (v) => {
@@ -47,6 +57,7 @@ adminRoutes.get('/videos', async (c) => {
       return {
         ...v,
         thumbnailUrl,
+        tags: tagsByVideo.get(v.id) ?? [],
       };
     }),
   );
