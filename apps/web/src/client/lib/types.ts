@@ -72,6 +72,7 @@ export interface CollectionItem {
   description: string;
   visibility: 'private' | 'restricted' | 'public';
   videoCount?: number;
+  coverThumbnailUrl?: string | null;
   userIds?: string[];
   groupIds?: string[];
   videoIds?: string[];

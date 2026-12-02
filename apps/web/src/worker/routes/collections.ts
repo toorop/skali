@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import * as schema from '../db/schema';
 import type { AppBindings } from '../env';
 import { canViewCollection, resolveShareLink } from '../services/access';
+import { buildMediaUrl, issueMediaToken } from '../services/playback';
 import { formatVideoSummary } from './videos';
 
 export const collectionRoutes = new Hono<AppBindings>();
@@ -26,33 +27,68 @@ collectionRoutes.get('/', async (c) => {
 
   const colIds = visibleCols.map((col) => col.id);
   const countMap = new Map<string, number>();
+  const coverVideoMap = new Map<string, typeof schema.videos.$inferSelect>();
+
   if (colIds.length > 0) {
-    const counts = await db
+    const colRows = await db
       .select({
         collectionId: schema.collectionVideos.collectionId,
-        count: sql<number>`count(*)`,
+        video: schema.videos,
       })
       .from(schema.collectionVideos)
       .innerJoin(schema.videos, eq(schema.videos.id, schema.collectionVideos.videoId))
       .where(inArray(schema.collectionVideos.collectionId, colIds))
-      .groupBy(schema.collectionVideos.collectionId)
+      .orderBy(asc(schema.collectionVideos.position), asc(schema.collectionVideos.addedAt))
       .all();
-    for (const r of counts) {
-      countMap.set(r.collectionId, Number(r.count));
+
+    for (const r of colRows) {
+      const v = r.video;
+      const isVisibleVideo =
+        user?.role === 'admin' || (v.uploadStatus === 'ready' && v.visibility !== 'draft');
+      if (!isVisibleVideo) continue;
+
+      countMap.set(r.collectionId, (countMap.get(r.collectionId) ?? 0) + 1);
+      if (!coverVideoMap.has(r.collectionId) && v.selectedThumbnailKey) {
+        coverVideoMap.set(r.collectionId, v);
+      }
     }
   }
 
-  return c.json({
-    data: {
-      collections: visibleCols.map((col) => ({
+  const collectionsData = await Promise.all(
+    visibleCols.map(async (col) => {
+      let coverThumbnailUrl: string | null = null;
+      const coverVideo = coverVideoMap.get(col.id);
+      if (coverVideo?.selectedThumbnailKey && c.env.PLAYBACK_HMAC_SECRET) {
+        const tok = await issueMediaToken(
+          c.env.PLAYBACK_HMAC_SECRET,
+          coverVideo.id,
+          coverVideo.mediaVersion,
+          coverVideo.visibility === 'public',
+          'thumb',
+        );
+        coverThumbnailUrl = buildMediaUrl(
+          coverVideo.id,
+          tok.token,
+          coverVideo.selectedThumbnailKey.replace(/^videos\/[^/]+\//, ''),
+        );
+      }
+
+      return {
         id: col.id,
         slug: col.slug,
         title: col.title,
         description: col.description,
         visibility: col.visibility,
         videoCount: countMap.get(col.id) ?? 0,
+        coverThumbnailUrl,
         createdAt: col.createdAt,
-      })),
+      };
+    }),
+  );
+
+  return c.json({
+    data: {
+      collections: collectionsData,
     },
   });
 });

@@ -1,4 +1,4 @@
-import { Folder, Search, X } from 'lucide-react';
+import { Film, Folder, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { VideoCard } from '../components/video/VideoCard';
@@ -88,23 +88,43 @@ export function CollectionsPage() {
       ) : filteredCollections.length === 0 ? (
         <p className="text-sm text-[var(--muted)]">{t('common.noResults')}</p>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filteredCollections.map((c) => (
             <Link
               key={c.id}
               to={`/c/${c.slug}`}
-              className="rounded-lg border bg-[var(--surface)] p-5 transition hover:bg-[var(--surface-hover)]"
+              className="group overflow-hidden rounded-lg border bg-[var(--surface)] transition hover:border-[var(--muted)]/50 hover:bg-[var(--surface-hover)]"
             >
-              <div className="mb-2 flex items-center justify-between">
-                <Folder className="h-5 w-5 text-[var(--muted)]" />
-                <span className="text-xs text-[var(--muted)]">
-                  {t(`visibility.${c.visibility}`)} · {c.videoCount ?? 0}
+              <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg)]">
+                {c.coverThumbnailUrl ? (
+                  <img
+                    src={c.coverThumbnailUrl}
+                    alt={c.title}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[var(--surface)] to-[var(--bg)]">
+                    <Folder className="h-10 w-10 text-[var(--muted)]/50" />
+                  </div>
+                )}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent" />
+                <span className="absolute right-2.5 bottom-2.5 flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-xs">
+                  <Film className="h-3 w-3 text-amber-400" />
+                  <span className="tabular-nums">{c.videoCount ?? 0}</span>
                 </span>
+                {c.visibility !== 'public' && (
+                  <span className="absolute top-2.5 left-2.5 rounded bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white/90 backdrop-blur-xs">
+                    {t(`visibility.${c.visibility}`)}
+                  </span>
+                )}
               </div>
-              <h2 className="text-base font-medium text-[var(--fg)]">{c.title}</h2>
-              {c.description && (
-                <p className="mt-1 line-clamp-2 text-xs text-[var(--muted)]">{c.description}</p>
-              )}
+              <div className="p-4">
+                <h2 className="truncate text-base font-medium text-[var(--fg)]">{c.title}</h2>
+                {c.description && (
+                  <p className="mt-1 line-clamp-2 text-xs text-[var(--muted)]">{c.description}</p>
+                )}
+              </div>
             </Link>
           ))}
         </div>
