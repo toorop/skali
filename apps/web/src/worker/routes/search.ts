@@ -44,6 +44,10 @@ searchRoutes.get('/', async (c) => {
         Boolean(v && (user?.role === 'admin' || (v.uploadStatus === 'ready' && v.visibility !== 'draft'))),
     );
 
+  if (ordered.length === 0) {
+    return c.json({ data: { videos: [], total: 0 } });
+  }
+
   const tagRows = await db
     .select({ videoId: schema.videoTags.videoId, name: schema.tags.name })
     .from(schema.videoTags)

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Bell, LogIn, LogOut, Moon, Search, Settings, Sun, X } from 'lucide-react';
 import { SkaliLogo } from './SkaliLogo';
 import { useI18n } from '../../i18n';
@@ -12,8 +12,39 @@ export function Header() {
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
-  const [query, setQuery] = useState('');
+  const [searchParams] = useSearchParams();
+  const urlQuery = location.pathname === '/' ? searchParams.get('q') || '' : '';
+  const [query, setQuery] = useState(urlQuery);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const userEditedRef = useRef(false);
+
+  // Keep header input synced when URL query changes externally (e.g. clear pill or nav)
+  useEffect(() => {
+    if (!userEditedRef.current) {
+      setQuery(urlQuery);
+    }
+    userEditedRef.current = false;
+  }, [urlQuery]);
+
+  // Live debounced search filtering as the user types
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed === urlQuery.trim()) return;
+
+    if (!trimmed) {
+      if (location.pathname === '/' && urlQuery) {
+        navigate('/', { replace: true });
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      navigate(`/?q=${encodeURIComponent(trimmed)}`, {
+        replace: location.pathname === '/',
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query, urlQuery, location.pathname, navigate]);
 
   // Re-show the draft notice if the number of pending drafts increases
   useEffect(() => {
@@ -25,7 +56,17 @@ export function Header() {
   const onSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
-    navigate(q ? `/?q=${encodeURIComponent(q)}` : '/');
+    navigate(q ? `/?q=${encodeURIComponent(q)}` : '/', {
+      replace: location.pathname === '/',
+    });
+  };
+
+  const clearSearch = () => {
+    userEditedRef.current = false;
+    setQuery('');
+    if (location.pathname === '/' && urlQuery) {
+      navigate('/', { replace: true });
+    }
   };
 
   const showDraftBanner =
@@ -83,12 +124,25 @@ export function Header() {
           <form onSubmit={onSearchSubmit} className="relative hidden max-w-md flex-1 md:block">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
             <input
-              type="search"
+              type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                userEditedRef.current = true;
+                setQuery(e.target.value);
+              }}
               placeholder={t('nav.searchPlaceholder')}
-              className="w-full rounded-md border bg-[var(--surface)] py-1.5 pr-3 pl-9 text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-1 focus:ring-[var(--muted)]"
+              className="w-full rounded-md border bg-[var(--surface)] py-1.5 pr-8 pl-9 text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-1 focus:ring-[var(--muted)]"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                aria-label={t('common.close')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--muted)] transition hover:text-[var(--fg)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </form>
 
           <div className="flex items-center gap-2">

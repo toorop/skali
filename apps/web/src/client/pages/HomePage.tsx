@@ -1,4 +1,4 @@
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { VideoCard } from '../components/video/VideoCard';
@@ -19,11 +19,30 @@ export function HomePage() {
   const [collections, setCollections] = useState<CollectionItem[]>([]);
   const [tags, setTags] = useState<TagItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [mobileSearch, setMobileSearch] = useState(q);
 
   useEffect(() => {
     setMobileSearch(q);
   }, [q]);
+
+  // Live debounced search on mobile input
+  useEffect(() => {
+    const trimmed = mobileSearch.trim();
+    if (trimmed === q.trim()) return;
+    if (!trimmed) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('q');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams(searchParams);
+      next.set('q', trimmed);
+      setSearchParams(next, { replace: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [mobileSearch, q, searchParams, setSearchParams]);
 
   useEffect(() => {
     Promise.all([
@@ -61,7 +80,10 @@ export function HomePage() {
       } catch {
         if (!cancelled) setVideos([]);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setHasLoadedOnce(true);
+        }
       }
     };
 
@@ -91,12 +113,25 @@ export function HomePage() {
       >
         <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
         <input
-          type="search"
+          type="text"
           value={mobileSearch}
           onChange={(e) => setMobileSearch(e.target.value)}
           placeholder={t('nav.searchPlaceholder')}
-          className="w-full rounded-md border bg-[var(--surface)] py-2 pr-3 pl-9 text-sm"
+          className="w-full rounded-md border bg-[var(--surface)] py-2 pr-8 pl-9 text-sm"
         />
+        {mobileSearch && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSearch('');
+              updateParam('q', '');
+            }}
+            aria-label={t('common.close')}
+            className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-0.5 text-[var(--muted)] hover:text-[var(--fg)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </form>
 
       {/* Filters bar */}
@@ -156,7 +191,7 @@ export function HomePage() {
         )}
       </div>
 
-      {loading ? (
+      {loading && !hasLoadedOnce ? (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="space-y-2">
@@ -173,7 +208,11 @@ export function HomePage() {
           {!q && <p className="mt-1.5 text-xs text-[var(--muted)]">{t('home.emptyHint')}</p>}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div
+          className={`grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${
+            loading ? 'opacity-60' : 'opacity-100'
+          }`}
+        >
           {videos.map((v) => (
             <VideoCard key={v.id} video={v} />
           ))}
