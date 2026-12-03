@@ -21,7 +21,9 @@ Every release ships with a `SHA256SUMS.txt` manifest so you can verify file inte
    - **Intel**: `Skali-vX.Y.Z-macos-x86_64.dmg`
 2. Open the `.dmg` and drag **Skali.app** into `/Applications`.
 
-### macOS Gatekeeper (Sequoia & Sonoma) {#macos-gatekeeper}
+<span id="macos-gatekeeper"></span>
+
+### macOS Gatekeeper (Sequoia & Sonoma)
 
 Skali v1.0 is not yet Apple-notarized. When you open `Skali.app` the first time, macOS will block it because it comes from an unidentified developer. You have two clean ways to allow it:
 
@@ -50,7 +52,15 @@ Choose whichever format fits your distribution:
   sudo apt install ./skali_*_amd64.deb
   ```
 - **Tarball (`.tar.gz`)**: extract and run the bundled `./install.sh` script (installs user-wide into `~/.local/bin` with desktop entry and icons).
-- **Arch Linux / Omarchy**: download the `PKGBUILD` from the release assets and run `makepkg -si`.
+
+### Arch Linux / Omarchy (`PKGBUILD`)
+
+The downloaded `PKGBUILD` file has no extension — it is the standard Arch Linux build recipe (it fetches the verified release archive, builds the native package, and installs it via `pacman`). Move it into an empty directory and run `makepkg -si`:
+
+```bash
+mkdir -p /tmp/skali-pkg && mv ~/Downloads/PKGBUILD /tmp/skali-pkg/
+cd /tmp/skali-pkg && makepkg -si
+```
 
 ## FFmpeg &amp; yt-dlp setup (1 click)
 

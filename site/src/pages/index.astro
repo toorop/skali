@@ -291,8 +291,8 @@ const jsonLd = [
 					<h3>Windows</h3>
 					<p class="dl-sub">Windows 10 / 11 (64-bit). User-level installer, no administrator rights required.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.windowsInstaller}>Installer (.exe)</a>
-						<a class="btn btn-line" href={DOWNLOADS.windowsPortable}>Portable (.zip)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.windowsInstaller} data-dl-guide="/docs/install/?dl=windowsInstaller#windows-10--11-64-bit">Installer (.exe)</a>
+						<a class="btn btn-line" href={DOWNLOADS.windowsPortable} data-dl-guide="/docs/install/?dl=windowsPortable#windows-10--11-64-bit">Portable (.zip)</a>
 					</div>
 					<p class="dl-hint">Includes the GUI (<code>Skali.exe</code>) and CLI (<code>skali-cli.exe</code>).</p>
 				</div>
@@ -301,8 +301,8 @@ const jsonLd = [
 					<h3>macOS</h3>
 					<p class="dl-sub">Drag <code>Skali.app</code> into Applications. Apple Silicon &amp; Intel builds.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.macosArm64}>Apple Silicon (.dmg)</a>
-						<a class="btn btn-line" href={DOWNLOADS.macosX64}>Intel (.dmg)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.macosArm64} data-dl-guide="/docs/install/?dl=macosArm64#macos-apple-silicon--intel">Apple Silicon (.dmg)</a>
+						<a class="btn btn-line" href={DOWNLOADS.macosX64} data-dl-guide="/docs/install/?dl=macosX64#macos-apple-silicon--intel">Intel (.dmg)</a>
 					</div>
 					<p class="dl-hint">
 						Not yet notarized by Apple: on macOS Sequoia, see the{' '}
@@ -314,12 +314,12 @@ const jsonLd = [
 					<h3>Linux</h3>
 					<p class="dl-sub">Universal AppImage, Debian/Ubuntu package, tarball, or Arch Linux <code>PKGBUILD</code>.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.linuxAppImage}>AppImage (x86_64)</a>
-						<a class="btn btn-line" href={DOWNLOADS.linuxDeb}>.deb (amd64)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.linuxAppImage} data-dl-guide="/docs/install/?dl=linuxAppImage#linux-x86_64">AppImage (x86_64)</a>
+						<a class="btn btn-line" href={DOWNLOADS.linuxDeb} data-dl-guide="/docs/install/?dl=linuxDeb#linux-x86_64">.deb (amd64)</a>
 					</div>
 					<p class="dl-hint">
-						Also available: <a href={DOWNLOADS.linuxTarball}>.tar.gz + install.sh</a> ·{' '}
-						<a href={DOWNLOADS.linuxPkgbuild}>Arch PKGBUILD</a>
+						Also available: <a href={DOWNLOADS.linuxTarball} data-dl-guide="/docs/install/?dl=linuxTarball#linux-x86_64">.tar.gz + install.sh</a> ·{' '}
+						<a href={DOWNLOADS.linuxPkgbuild} data-dl-guide="/docs/install/?dl=linuxPkgbuild#arch-linux--omarchy-pkgbuild">Arch PKGBUILD</a>
 					</p>
 				</div>
 			</div>
@@ -430,3 +430,15 @@ const jsonLd = [
 		.steps, .cost-grid, .dl-grid, .faq-list, .prop { grid-template-columns: 1fr; }
 	}
 </style>
+
+<script>
+	document.querySelectorAll<HTMLAnchorElement>('a[data-dl-guide]').forEach((a) => {
+		a.addEventListener('click', (e) => {
+			if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+			const guide = a.dataset.dlGuide;
+			if (!guide) return;
+			e.preventDefault();
+			window.location.assign(guide);
+		});
+	});
+</script>

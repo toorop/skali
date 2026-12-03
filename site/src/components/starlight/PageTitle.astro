@@ -1,9 +1,11 @@
 ---
 // Page title with "Copy page as Markdown" beside it (skipped on the 404 page).
+import { DOWNLOADS } from '../../lib/downloads';
 import { markdownUrl } from '../../lib/markdown';
 
 const { entry, id } = Astro.locals.starlightRoute;
 const hasMarkdown = id !== '404';
+const isInstallPage = id === 'docs/install' || id === 'docs/install.md';
 ---
 
 <div class="title-row">
@@ -16,10 +18,36 @@ const hasMarkdown = id !== '404';
 	)}
 </div>
 
+{isInstallPage && (
+	<div id="skali-dl-banner" class="dl-banner" data-downloads={JSON.stringify(DOWNLOADS)} role="status" hidden>
+		<span>
+			Starting download of <code id="skali-dl-file"></code>… Follow the steps below once it finishes.
+		</span>
+		<a id="skali-dl-retry" href="#">Download again</a>
+	</div>
+)}
+
 <style>
 	.title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-top: 1rem; }
 	h1 { font-size: var(--sl-text-h1); line-height: var(--sl-line-height-headings); color: var(--sl-color-white); margin: 0; }
 	.s-copy { margin-top: 0.4rem; }
+	.dl-banner {
+		margin-top: 1rem;
+		padding: 0.75rem 1rem;
+		border-radius: 10px;
+		border: 1px solid rgba(245, 158, 11, 0.4);
+		background: rgba(245, 158, 11, 0.1);
+		color: var(--sl-color-white);
+		font-size: 0.92rem;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
+	.dl-banner[hidden] { display: none; }
+	.dl-banner code { font-size: 0.88em; }
+	.dl-banner a { color: #fbbf24; font-weight: 600; text-decoration: underline; white-space: nowrap; }
 	@media (max-width: 40rem) { .title-row { flex-direction: column; gap: 0.75rem; } .s-copy { margin-top: 0; } }
 </style>
 
@@ -37,4 +65,36 @@ const hasMarkdown = id !== '404';
 			setTimeout(() => (label.textContent = 'Copy page as Markdown'), 2000);
 		});
 	});
+
+	const dlBanner = document.getElementById('skali-dl-banner');
+	if (dlBanner) {
+		const params = new URLSearchParams(window.location.search);
+		const key = params.get('dl');
+		if (key) {
+			try {
+				const downloads = JSON.parse(dlBanner.dataset.downloads || '{}') as Record<string, string>;
+				const url = Object.prototype.hasOwnProperty.call(downloads, key) ? downloads[key] : '';
+				if (url) {
+					const filename = url.split('/').pop() || 'Skali';
+					const fileEl = document.getElementById('skali-dl-file');
+					const retryEl = document.getElementById('skali-dl-retry') as HTMLAnchorElement | null;
+					if (fileEl) fileEl.textContent = filename;
+					if (retryEl) retryEl.href = url;
+					dlBanner.hidden = false;
+
+					// Remove ?dl= from the URL while keeping the #section hash so refresh doesn't re-download.
+					params.delete('dl');
+					const qs = params.toString();
+					const cleanUrl = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
+					window.history.replaceState(null, '', cleanUrl);
+
+					setTimeout(() => {
+						window.location.assign(url);
+					}, 250);
+				}
+			} catch {
+				// Ignore malformed payloads
+			}
+		}
+	}
 </script>
