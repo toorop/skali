@@ -34,6 +34,7 @@
     "sortRecordedDesc": "Recorded date (newest)",
     "sortRecordedAsc": "Recorded date (oldest)",
     "sortCreatedDesc": "Date added",
+    "sortViewsDesc": "Most viewed",
     "allCollections": "All collections",
     "allTags": "All tags",
     "emptyTitle": "No videos available",
@@ -99,6 +100,7 @@
     "draftsNoticeMany": "{count} drafts waiting for review",
     "reviewDrafts": "Review drafts",
     "editing": "Editing",
+    "viewsCol": "Views",
     "durationCol": "Duration",
     "dateCol": "Date",
     "uploadStatus": {
@@ -137,7 +139,25 @@
     "taglinePlaceholder": "Video gallery",
     "taglineHint": "Short text displayed on the site's default OpenGraph share card (max 80 chars).",
     "defaultLocale": "Default language",
+    "legalSectionTitle": "Legal Notice & Privacy (optional)",
+    "legalSectionHint": "Recommended for EU instances (LCEN / Impressum / GDPR). Leave all fields empty to hide the Legal Notice footer link; the Privacy page always remains available.",
+    "legalPublisherName": "Publisher / Site owner",
+    "legalPublisherPlaceholder": "Full name, handle, or organization",
+    "legalContactEmail": "Contact / privacy email",
+    "legalContactPlaceholder": "contact@example.com",
+    "legalPublisherDetails": "Publisher details (optional)",
+    "legalPublisherDetailsPlaceholder": "Address, legal entity, registration number…",
+    "legalHostingProvider": "Hosting provider",
+    "legalHostingPlaceholder": "Cloudflare, Inc., 101 Townsend St, San Francisco, CA 94107, USA",
+    "legalCustomNotice": "Additional notice (optional)",
+    "legalCustomNoticePlaceholder": "Video licensing, copyright or custom terms…",
+    "legalFillCloudflare": "Fill Cloudflare default",
     "searchPlaceholder": "Filter videos to edit (title, tag…)",
     "filterAll": "All"
+  },
+  "footer": {
+    "poweredBy": "Powered by Skali",
+    "legal": "Legal Notice",
+    "privacy": "Privacy"
   }
 }

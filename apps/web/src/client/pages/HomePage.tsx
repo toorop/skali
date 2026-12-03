@@ -114,7 +114,7 @@ export function HomePage() {
   };
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
       {/* Mobile search bar */}
       <form
         onSubmit={(e) => {
@@ -199,12 +199,13 @@ export function HomePage() {
             <option value="recorded_desc">{t('home.sortRecordedDesc')}</option>
             <option value="recorded_asc">{t('home.sortRecordedAsc')}</option>
             <option value="created_desc">{t('home.sortCreatedDesc')}</option>
+            <option value="views_desc">{t('home.sortViewsDesc')}</option>
           </select>
         )}
       </div>
 
       {loading && !hasLoadedOnce ? (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="space-y-2">
               <div className="aspect-video animate-pulse rounded-lg bg-[var(--surface)]" />
@@ -221,7 +222,7 @@ export function HomePage() {
         </div>
       ) : (
         <div
-          className={`grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${
+          className={`grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 ${
             loading ? 'opacity-60' : 'opacity-100'
           }`}
         >

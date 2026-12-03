@@ -48,14 +48,14 @@ export function SharePage() {
 
   if (!colData) {
     return (
-      <main className="mx-auto max-w-7xl px-4 py-12 text-sm text-[var(--muted)]">
+      <main className="mx-auto max-w-[1680px] px-4 py-12 text-sm text-[var(--muted)]">
         {t('common.loading')}
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
       <div className="mb-6">
         <p className="text-xs uppercase tracking-wider text-[var(--muted)]">
           {t('share.collectionTitle')}
@@ -66,7 +66,7 @@ export function SharePage() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
         {colData.videos.map((v) => (
           <VideoCard key={v.id} video={v} shareToken={token} />
         ))}

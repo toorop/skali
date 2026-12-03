@@ -46,6 +46,7 @@ interface HlsPlayerProps {
   embed?: boolean;
   seekRequestSec?: number | null;
   onProgressSave?: (positionSec: number, completed: boolean) => void;
+  onViewThresholdReached?: () => void;
 }
 
 interface QualityOption {
@@ -66,6 +67,7 @@ export function HlsPlayer({
   embed = false,
   seekRequestSec = null,
   onProgressSave,
+  onViewThresholdReached,
 }: HlsPlayerProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -78,6 +80,9 @@ export function HlsPlayer({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const remoteCtrlRef = useRef<any>(null);
   const lastRemoteTimeRef = useRef<number>(0);
+  const castPlayingRef = useRef(false);
+  const viewReportedRef = useRef(false);
+  const watchedSecRef = useRef(0);
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(initialMuted);
@@ -134,7 +139,7 @@ export function HlsPlayer({
       if (initialPositionSec > 2 && video.duration && initialPositionSec < video.duration - 5) {
         video.currentTime = initialPositionSec;
       }
-      if (autoPlay) {
+      if (autoPlay && !remotePlayerRef.current?.isConnected) {
         void video.play().catch(() => {});
       }
     };
@@ -151,6 +156,7 @@ export function HlsPlayer({
         enableWorker: true,
         backBufferLength: 60,
         capLevelToPlayerSize: true,
+        startPosition: initialPositionSec > 2 ? initialPositionSec : -1,
       });
       hlsRef.current = hls;
 
@@ -456,6 +462,56 @@ export function HlsPlayer({
       saveNow();
     };
   }, [onProgressSave, videoId]);
+
+  useEffect(() => {
+    castPlayingRef.current = castConnected && playing;
+  }, [castConnected, playing]);
+
+  // Cumulative real playback tracker for view counting (10s, or 50% if duration < 20s)
+  useEffect(() => {
+    viewReportedRef.current = false;
+    watchedSecRef.current = 0;
+    if (!onViewThresholdReached) return;
+
+    const triggerView = () => {
+      if (viewReportedRef.current) return;
+      viewReportedRef.current = true;
+      onViewThresholdReached();
+    };
+
+    const getThresholdSec = () => {
+      const dur = videoRef.current?.duration || 0;
+      if (Number.isFinite(dur) && dur > 0 && dur < 20) {
+        return Math.max(1, dur * 0.5);
+      }
+      return 10;
+    };
+
+    const tick = window.setInterval(() => {
+      if (viewReportedRef.current) return;
+      const v = videoRef.current;
+      const isPlayingLocally = Boolean(v && !v.paused && !v.ended && v.readyState >= 3);
+      if (isPlayingLocally || castPlayingRef.current) {
+        watchedSecRef.current += 0.5;
+        if (watchedSecRef.current >= getThresholdSec()) {
+          triggerView();
+        }
+      }
+    }, 500);
+
+    const v = videoRef.current;
+    const onEnded = () => {
+      if (!viewReportedRef.current && watchedSecRef.current >= 0.5) {
+        triggerView();
+      }
+    };
+    v?.addEventListener('ended', onEnded);
+
+    return () => {
+      window.clearInterval(tick);
+      v?.removeEventListener('ended', onEnded);
+    };
+  }, [onViewThresholdReached, videoId]);
 
   const togglePlay = useCallback(() => {
     if (castConnected && remoteCtrlRef.current) {

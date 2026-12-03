@@ -13,6 +13,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const EMPTY_LEGAL = {
+  publisherName: '',
+  contactEmail: '',
+  publisherDetails: '',
+  hostingProvider: '',
+  customNotice: '',
+};
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [draftsCount, setDraftsCount] = useState(0);
@@ -20,6 +28,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     name: 'Skali',
     defaultLocale: 'fr',
     tagline: '',
+    legal: EMPTY_LEGAL,
   });
   const [loading, setLoading] = useState(true);
 
@@ -31,7 +40,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         draftsCount?: number;
       }>('/api/auth/me');
       setUser(data.user);
-      setSite(data.site);
+      setSite({
+        ...data.site,
+        legal: { ...EMPTY_LEGAL, ...(data.site.legal ?? {}) },
+      });
       setDraftsCount(data.draftsCount ?? 0);
     } catch {
       setUser(null);

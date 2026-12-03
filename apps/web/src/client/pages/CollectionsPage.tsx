@@ -44,7 +44,7 @@ export function CollectionsPage() {
   };
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold">{t('nav.collections')}</h1>
         <div className="flex items-center gap-2">
@@ -88,7 +88,7 @@ export function CollectionsPage() {
       ) : filteredCollections.length === 0 ? (
         <p className="text-sm text-[var(--muted)]">{t('common.noResults')}</p>
       ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {filteredCollections.map((c) => (
             <Link
               key={c.id}
@@ -173,7 +173,7 @@ export function CollectionDetailPage() {
 
   if (loading) {
     return (
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 text-sm text-[var(--muted)]">
+      <main className="mx-auto max-w-[1680px] px-4 py-8 sm:px-6 text-sm text-[var(--muted)]">
         {t('common.loading')}
       </main>
     );
@@ -181,14 +181,14 @@ export function CollectionDetailPage() {
 
   if (!collection) {
     return (
-      <main className="mx-auto max-w-7xl px-4 py-16 text-center text-sm text-[var(--muted)]">
+      <main className="mx-auto max-w-[1680px] px-4 py-16 text-center text-sm text-[var(--muted)]">
         {t('common.noResults')}
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
       <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{collection.title}</h1>
@@ -235,7 +235,7 @@ export function CollectionDetailPage() {
       {filteredVideos.length === 0 ? (
         <p className="text-sm text-[var(--muted)]">{t('common.noResults')}</p>
       ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {filteredVideos.map((v) => (
             <VideoCard key={v.id} video={v} />
           ))}

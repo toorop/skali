@@ -34,6 +34,7 @@
     "sortRecordedDesc": "Date de tournage (récent)",
     "sortRecordedAsc": "Date de tournage (ancien)",
     "sortCreatedDesc": "Date d'ajout",
+    "sortViewsDesc": "Les plus vues",
     "allCollections": "Toutes les collections",
     "allTags": "Tous les tags",
     "emptyTitle": "Aucune vidéo disponible",
@@ -99,6 +100,7 @@
     "draftsNoticeMany": "{count} brouillons en attente de publication",
     "reviewDrafts": "Traiter les brouillons",
     "editing": "En cours d'édition",
+    "viewsCol": "Vues",
     "durationCol": "Durée",
     "dateCol": "Date",
     "uploadStatus": {
@@ -137,7 +139,25 @@
     "taglinePlaceholder": "Galerie vidéo",
     "taglineHint": "Texte court affiché sur la carte de partage par défaut du site (80 car. max).",
     "defaultLocale": "Langue par défaut",
+    "legalSectionTitle": "Mentions légales & RGPD (optionnel)",
+    "legalSectionHint": "Recommandé en Europe (LCEN / Impressum / RGPD). Laissez vide pour masquer le lien « Mentions légales » du pied de page ; la page « Confidentialité » reste toujours accessible.",
+    "legalPublisherName": "Éditeur / Responsable de publication",
+    "legalPublisherPlaceholder": "Nom complet, pseudonyme ou raison sociale",
+    "legalContactEmail": "Email de contact / demandes RGPD",
+    "legalContactPlaceholder": "contact@exemple.fr",
+    "legalPublisherDetails": "Coordonnées / infos éditeur (optionnel)",
+    "legalPublisherDetailsPlaceholder": "Adresse, statut, SIRET/RCS, directeur de publication…",
+    "legalHostingProvider": "Hébergeur",
+    "legalHostingPlaceholder": "Cloudflare, Inc., 101 Townsend St, San Francisco, CA 94107, USA",
+    "legalCustomNotice": "Mentions complémentaires (optionnel)",
+    "legalCustomNoticePlaceholder": "Licence des vidéos, droit à l'image, clause particulière…",
+    "legalFillCloudflare": "Pré-remplir Cloudflare",
     "searchPlaceholder": "Filtrer les vidéos à modifier (titre, tag…)",
     "filterAll": "Toutes"
+  },
+  "footer": {
+    "poweredBy": "Propulsé par Skali",
+    "legal": "Mentions légales",
+    "privacy": "Confidentialité"
   }
 }

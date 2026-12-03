@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import * as schema from '../db/schema';
 import type { AppBindings } from '../env';
-import { nowSec, randomId } from '../lib/crypto';
+import { hmacSha256Base64Url, nowSec, randomId } from '../lib/crypto';
 import { requireAuth } from '../middleware/guards';
 import {
   canPlayVideo,
@@ -48,6 +48,7 @@ export async function formatVideoSummary(
     publishedAt: video.publishedAt,
     allowComments: video.allowComments,
     allowEmbed: video.allowEmbed,
+    viewsCount: video.viewsCount,
     thumbnailUrl,
     tags: videoTagNames,
     createdAt: video.createdAt,
@@ -143,6 +144,9 @@ videoRoutes.get('/', async (c) => {
     }
     if (sort === 'created_desc') {
       return b.createdAt - a.createdAt;
+    }
+    if (sort === 'views_desc') {
+      return b.viewsCount - a.viewsCount || b.createdAt - a.createdAt;
     }
     // default: recorded_desc
     const da = a.recordedAt || new Date(a.createdAt * 1000).toISOString();
@@ -350,6 +354,64 @@ videoRoutes.post('/:id/playback', async (c) => {
       mode: issued.mode,
     },
   });
+});
+
+/**
+ * Privacy-preserving view counter (zero cookies, zero stored IPs).
+ * Counts at most 1 view per (video, viewer, UTC day) using a daily rotating HMAC hash
+ * that cannot be correlated across days or across videos.
+ */
+videoRoutes.post('/:id/view', async (c) => {
+  const videoId = c.req.param('id');
+  const shareToken = c.req.query('share');
+  const db = c.get('db');
+  const user = c.get('user');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const shareCtx = await resolveShareLink(db, shareToken);
+  const playable = await canPlayVideo(db, user, video, shareCtx);
+  if (!playable) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Playback not authorized' } }, user ? 403 : 401);
+  }
+
+  // Do not count views on unpublished drafts or incomplete uploads
+  if (video.uploadStatus !== 'ready' || video.visibility === 'draft') {
+    return c.json({ data: { counted: false, viewsCount: video.viewsCount } });
+  }
+
+  const now = nowSec();
+  const dayBucket = Math.floor(now / 86400);
+  const clientIp =
+    c.req.header('cf-connecting-ip') ||
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown';
+  const userAgent = (c.req.header('user-agent') || '').slice(0, 200);
+  const actorKey = user ? `u:${user.id}` : `a:${clientIp}|${userAgent}`;
+
+  const secret = c.env.PLAYBACK_HMAC_SECRET || 'skali-view-salt';
+  const viewerHash = await hmacSha256Base64Url(secret, `view|${dayBucket}|${videoId}|${actorKey}`);
+
+  const insertRes = await c.env.DB.prepare(
+    'INSERT OR IGNORE INTO video_views (video_id, day_bucket, viewer_hash, viewed_at) VALUES (?, ?, ?, ?)',
+  )
+    .bind(videoId, dayBucket, viewerHash, now)
+    .run();
+
+  const counted = (insertRes.meta?.changes ?? 0) > 0;
+  let viewsCount = video.viewsCount;
+
+  if (counted) {
+    await c.env.DB.prepare('UPDATE videos SET views_count = views_count + 1 WHERE id = ?')
+      .bind(videoId)
+      .run();
+    viewsCount = video.viewsCount + 1;
+  }
+
+  return c.json({ data: { counted, viewsCount } });
 });
 
 const progressSchema = z.object({

@@ -1,4 +1,4 @@
-import { Code2, Folder, Lock, Pencil, Share2 } from 'lucide-react';
+import { Code2, Eye, Folder, Lock, Pencil, Share2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { HlsPlayer } from '../components/player/HlsPlayer';
@@ -8,7 +8,7 @@ import { ShareDialog } from '../components/video/ShareDialog';
 import { useI18n } from '../i18n';
 import { ApiError, apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatDate, formatDuration } from '../lib/format';
+import { formatDate, formatDuration, formatViews } from '../lib/format';
 import type { PlaybackInfo, VideoDetail } from '../lib/types';
 
 export function VideoPage() {
@@ -22,6 +22,7 @@ export function VideoPage() {
 
   const [video, setVideo] = useState<VideoDetail | null>(null);
   const [playback, setPlayback] = useState<PlaybackInfo | null>(null);
+  const [initialPos, setInitialPos] = useState(0);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [seekReq, setSeekReq] = useState<number | null>(null);
@@ -41,6 +42,20 @@ export function VideoPage() {
     ])
       .then(([vData, pData]) => {
         if (cancelled) return;
+        let startAt = 0;
+        if (startParam > 0) {
+          startAt = startParam;
+        } else if (
+          vData.video.progress &&
+          !vData.video.progress.completed &&
+          vData.video.progress.positionSec > 2
+        ) {
+          startAt = vData.video.progress.positionSec;
+        } else {
+          const saved = Number.parseFloat(localStorage.getItem(`skali_progress_${id}`) || '0');
+          if (Number.isFinite(saved) && saved > 2) startAt = saved;
+        }
+        setInitialPos(startAt);
         setVideo(vData.video);
         setPlayback(pData);
       })
@@ -55,21 +70,7 @@ export function VideoPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, shareToken]);
-
-  const localProgressKey = id ? `skali_progress_${id}` : '';
-
-  const initialPos = (() => {
-    if (startParam > 0) return startParam;
-    if (video?.progress && !video.progress.completed && video.progress.positionSec > 2) {
-      return video.progress.positionSec;
-    }
-    if (localProgressKey) {
-      const saved = Number.parseFloat(localStorage.getItem(localProgressKey) || '0');
-      if (Number.isFinite(saved) && saved > 2) return saved;
-    }
-    return 0;
-  })();
+  }, [id, shareToken, startParam]);
 
   const handleProgressSave = useCallback(
     (positionSec: number, completed: boolean) => {
@@ -88,6 +89,20 @@ export function VideoPage() {
     },
     [id, user],
   );
+
+  const handleViewThresholdReached = useCallback(() => {
+    if (!id) return;
+    const qs = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
+    void apiRequest<{ counted: boolean; viewsCount: number }>(`/api/videos/${id}/view${qs}`, {
+      method: 'POST',
+    })
+      .then((res) => {
+        if (typeof res.viewsCount === 'number') {
+          setVideo((prev) => (prev ? { ...prev, viewsCount: res.viewsCount } : prev));
+        }
+      })
+      .catch(() => {});
+  }, [id, shareToken]);
 
   if (loading) {
     return (
@@ -133,8 +148,10 @@ export function VideoPage() {
         spriteVttUrl={playback.spriteVttUrl}
         chapters={video.chapters}
         initialPositionSec={initialPos}
+        autoPlay
         seekRequestSec={seekReq}
         onProgressSave={handleProgressSave}
+        onViewThresholdReached={handleViewThresholdReached}
       />
 
       {/* Title & actions */}
@@ -142,6 +159,10 @@ export function VideoPage() {
         <div className="space-y-1.5">
           <h1 className="text-xl font-semibold tracking-tight text-[var(--fg)]">{video.title}</h1>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+            <span className="inline-flex items-center gap-1 tabular-nums text-[var(--fg)]/80">
+              <Eye className="h-3.5 w-3.5 text-[var(--muted)]" />
+              <span>{formatViews(video.viewsCount, locale)}</span>
+            </span>
             {video.recordedAt && (
               <span>
                 {t('video.recordedOn')} {formatDate(video.recordedAt, locale)}

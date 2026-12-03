@@ -8,10 +8,19 @@ export interface UserInfo {
   locale: 'fr' | 'en';
 }
 
+export interface SiteLegalInfo {
+  publisherName: string;
+  contactEmail: string;
+  publisherDetails: string;
+  hostingProvider: string;
+  customNotice: string;
+}
+
 export interface SiteInfo {
   name: string;
   defaultLocale: 'fr' | 'en';
   tagline: string;
+  legal: SiteLegalInfo;
 }
 
 export interface VideoSummary {
@@ -28,6 +37,7 @@ export interface VideoSummary {
   publishedAt: number | null;
   allowComments: boolean;
   allowEmbed: boolean;
+  viewsCount: number;
   thumbnailUrl: string | null;
   tags: string[];
   createdAt: number;

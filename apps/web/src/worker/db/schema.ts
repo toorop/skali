@@ -148,6 +148,7 @@ export const videos = sqliteTable(
     allowComments: integer('allow_comments', { mode: 'boolean' }).notNull().default(true),
     allowEmbed: integer('allow_embed', { mode: 'boolean' }).notNull().default(true),
     mediaVersion: integer('media_version').notNull().default(1),
+    viewsCount: integer('views_count').notNull().default(0),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -329,4 +330,20 @@ export const watchProgress = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (table) => [primaryKey({ columns: [table.userId, table.videoId] })],
+);
+
+export const videoViews = sqliteTable(
+  'video_views',
+  {
+    videoId: text('video_id')
+      .notNull()
+      .references(() => videos.id, { onDelete: 'cascade' }),
+    dayBucket: integer('day_bucket').notNull(),
+    viewerHash: text('viewer_hash').notNull(),
+    viewedAt: integer('viewed_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.videoId, table.dayBucket, table.viewerHash] }),
+    index('idx_video_views_video_time').on(table.videoId, table.viewedAt),
+  ],
 );

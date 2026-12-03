@@ -131,6 +131,13 @@ authRoutes.get('/me', async (c) => {
         name: settingsMap.site_name || c.env.SITE_NAME || 'Skali',
         defaultLocale: (settingsMap.default_locale as 'fr' | 'en') || 'fr',
         tagline: settingsMap.tagline || '',
+        legal: {
+          publisherName: settingsMap.legal_publisher_name || '',
+          contactEmail: settingsMap.legal_contact_email || '',
+          publisherDetails: settingsMap.legal_publisher_details || '',
+          hostingProvider: settingsMap.legal_hosting_provider || '',
+          customNotice: settingsMap.legal_custom_notice || '',
+        },
       },
     },
   });

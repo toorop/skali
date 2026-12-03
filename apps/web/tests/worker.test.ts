@@ -1,6 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import initialMigrationSql from '../migrations/0001_initial.sql?raw';
+import viewsMigrationSql from '../migrations/0002_video_views.sql?raw';
 import { createAuthToken, ensureAdminBootstrap } from '../src/worker/services/auth';
 import { drizzle } from 'drizzle-orm/d1';
 import * as schema from '../src/worker/db/schema';
@@ -9,16 +10,18 @@ import type { Env } from '../src/worker/env';
 const testEnv = env as unknown as Env;
 
 async function applyMigrations() {
-  const withoutComments = initialMigrationSql
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith('--'))
-    .join('\n');
-  const statements = withoutComments
-    .split(/;\s*(?:\r?\n|$)/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  for (const stmt of statements) {
-    await testEnv.DB.prepare(stmt).run();
+  for (const sql of [initialMigrationSql, viewsMigrationSql]) {
+    const withoutComments = sql
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    const statements = withoutComments
+      .split(/;\s*(?:\r?\n|$)/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const stmt of statements) {
+      await testEnv.DB.prepare(stmt).run();
+    }
   }
 }
 
@@ -349,12 +352,30 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(oembedJson.title).toBe('Vacances Bretagne 2025');
     expect(oembedJson.html).toContain(`/embed/${videoId}`);
 
-    // Verify custom site OG card + tagline
+    // Verify custom site OG card + tagline + legal settings
     await SELF.fetch('http://localhost/api/admin/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ siteName: 'Skali Famille', tagline: 'Nos meilleurs souvenirs' }),
+      body: JSON.stringify({
+        siteName: 'Skali Famille',
+        tagline: 'Nos meilleurs souvenirs',
+        legal: {
+          publisherName: 'Jean Dupont',
+          contactEmail: 'contact@example.com',
+          hostingProvider: 'Cloudflare, Inc.',
+        },
+      }),
     });
+    const meWithLegal = (await (await SELF.fetch('http://localhost/api/auth/me')).json()) as {
+      data: {
+        site: {
+          legal: { publisherName: string; contactEmail: string; hostingProvider: string };
+        };
+      };
+    };
+    expect(meWithLegal.data.site.legal.publisherName).toBe('Jean Dupont');
+    expect(meWithLegal.data.site.legal.contactEmail).toBe('contact@example.com');
+    expect(meWithLegal.data.site.legal.hostingProvider).toBe('Cloudflare, Inc.');
     const siteOgForm = new FormData();
     siteOgForm.append('file', new File(['FAKE_SITE_OG_BYTES'], 'og-default.jpg', { type: 'image/jpeg' }));
     const siteOgRes = await SELF.fetch('http://localhost/api/admin/site-og-card', {
@@ -425,6 +446,61 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(segRes.headers.get('cache-control')).toContain('public');
     expect(segRes.headers.get('cache-control')).toContain('immutable');
     expect(await segRes.text()).toBe('FAKE_FMP4_BYTES');
+
+    // 11b. Privacy-preserving view counter (daily HMAC dedup, includes admin)
+    const v1 = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '198.51.100.10', 'User-Agent': 'BrowserA/1.0' },
+      })
+    ).json()) as { data: { counted: boolean; viewsCount: number } };
+    expect(v1.data).toEqual({ counted: true, viewsCount: 1 });
+
+    // Same anonymous viewer on same day -> deduplicated
+    const v1Dup = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '198.51.100.10', 'User-Agent': 'BrowserA/1.0' },
+      })
+    ).json()) as { data: { counted: boolean; viewsCount: number } };
+    expect(v1Dup.data).toEqual({ counted: false, viewsCount: 1 });
+
+    // Different anonymous viewer -> counted
+    const v2 = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '198.51.100.20', 'User-Agent': 'BrowserB/1.0' },
+      })
+    ).json()) as { data: { counted: boolean; viewsCount: number } };
+    expect(v2.data).toEqual({ counted: true, viewsCount: 2 });
+
+    // Admin viewer -> counted once per day too
+    const vAdmin1 = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+        method: 'POST',
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { counted: boolean; viewsCount: number } };
+    expect(vAdmin1.data).toEqual({ counted: true, viewsCount: 3 });
+
+    const vAdminDup = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+        method: 'POST',
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { counted: boolean; viewsCount: number } };
+    expect(vAdminDup.data).toEqual({ counted: false, viewsCount: 3 });
+
+    // Verify viewsCount is exposed on video detail and catalog list (with views_desc sort)
+    const detailWithViews = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}`)
+    ).json()) as { data: { video: { viewsCount: number } } };
+    expect(detailWithViews.data.video.viewsCount).toBe(3);
+
+    const listByViews = (await (
+      await SELF.fetch('http://localhost/api/videos?sort=views_desc')
+    ).json()) as { data: { videos: Array<{ id: string; viewsCount: number }> } };
+    expect(listByViews.data.videos[0]?.viewsCount).toBe(3);
 
     // 12. Delete video cleans up R2 & FTS5
     const delRes = await SELF.fetch(`http://localhost/api/admin/videos/${videoId}`, {

@@ -10,6 +10,18 @@ export function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatViews(count: number | null | undefined, locale: 'fr' | 'en'): string {
+  const n = Math.max(0, Math.floor(count || 0));
+  const formatted = new Intl.NumberFormat(
+    locale === 'fr' ? 'fr-FR' : 'en-US',
+    n >= 10_000 ? { notation: 'compact', maximumFractionDigits: 1 } : undefined,
+  ).format(n);
+  if (locale === 'fr') {
+    return `${formatted} ${n <= 1 ? 'vue' : 'vues'}`;
+  }
+  return `${formatted} ${n === 1 ? 'view' : 'views'}`;
+}
+
 export function formatDate(isoOrUnix: string | number | null | undefined, locale: 'fr' | 'en'): string {
   if (!isoOrUnix) return '';
   const date = typeof isoOrUnix === 'number' ? new Date(isoOrUnix * 1000) : new Date(isoOrUnix);

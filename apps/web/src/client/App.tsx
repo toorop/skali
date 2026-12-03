@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { I18nProvider } from './i18n';
 import { AuthProvider } from './lib/auth';
@@ -7,15 +8,17 @@ import { AdminPage } from './pages/AdminPage';
 import { CollectionDetailPage, CollectionsPage } from './pages/CollectionsPage';
 import { EmbedPage } from './pages/EmbedPage';
 import { HomePage } from './pages/HomePage';
+import { LegalPage, PrivacyPage } from './pages/LegalPages';
 import { LoginPage } from './pages/LoginPage';
 import { SharePage } from './pages/SharePage';
 import { VideoPage } from './pages/VideoPage';
 
 function MainShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--fg)]">
       <Header />
-      {children}
+      <div className="flex-1">{children}</div>
+      <Footer />
     </div>
   );
 }
@@ -81,6 +84,22 @@ export function App() {
                 element={
                   <MainShell>
                     <AdminPage />
+                  </MainShell>
+                }
+              />
+              <Route
+                path="/legal"
+                element={
+                  <MainShell>
+                    <LegalPage />
+                  </MainShell>
+                }
+              />
+              <Route
+                path="/privacy"
+                element={
+                  <MainShell>
+                    <PrivacyPage />
                   </MainShell>
                 }
               />

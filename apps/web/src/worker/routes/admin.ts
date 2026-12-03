@@ -896,6 +896,15 @@ const settingsSchema = z.object({
   siteName: z.string().trim().min(1).max(80).optional(),
   defaultLocale: z.enum(['fr', 'en']).optional(),
   tagline: z.string().trim().max(80).optional(),
+  legal: z
+    .object({
+      publisherName: z.string().trim().max(160).optional(),
+      contactEmail: z.string().trim().max(200).optional(),
+      publisherDetails: z.string().trim().max(1000).optional(),
+      hostingProvider: z.string().trim().max(400).optional(),
+      customNotice: z.string().trim().max(2000).optional(),
+    })
+    .optional(),
 });
 
 adminRoutes.put('/settings', zValidator('json', settingsSchema), async (c) => {
@@ -907,6 +916,23 @@ adminRoutes.put('/settings', zValidator('json', settingsSchema), async (c) => {
   if (input.siteName !== undefined) entries.push(['site_name', input.siteName]);
   if (input.defaultLocale !== undefined) entries.push(['default_locale', input.defaultLocale]);
   if (input.tagline !== undefined) entries.push(['tagline', input.tagline]);
+  if (input.legal) {
+    if (input.legal.publisherName !== undefined) {
+      entries.push(['legal_publisher_name', input.legal.publisherName]);
+    }
+    if (input.legal.contactEmail !== undefined) {
+      entries.push(['legal_contact_email', input.legal.contactEmail]);
+    }
+    if (input.legal.publisherDetails !== undefined) {
+      entries.push(['legal_publisher_details', input.legal.publisherDetails]);
+    }
+    if (input.legal.hostingProvider !== undefined) {
+      entries.push(['legal_hosting_provider', input.legal.hostingProvider]);
+    }
+    if (input.legal.customNotice !== undefined) {
+      entries.push(['legal_custom_notice', input.legal.customNotice]);
+    }
+  }
 
   for (const [key, value] of entries) {
     await db

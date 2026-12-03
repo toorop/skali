@@ -88,12 +88,22 @@ export function AdminPage() {
   const [siteName, setSiteName] = useState(site.name);
   const [tagline, setTagline] = useState(site.tagline);
   const [defaultLocale, setDefaultLocale] = useState<'fr' | 'en'>(site.defaultLocale);
+  const [legalPublisherName, setLegalPublisherName] = useState(site.legal.publisherName);
+  const [legalContactEmail, setLegalContactEmail] = useState(site.legal.contactEmail);
+  const [legalPublisherDetails, setLegalPublisherDetails] = useState(site.legal.publisherDetails);
+  const [legalHostingProvider, setLegalHostingProvider] = useState(site.legal.hostingProvider);
+  const [legalCustomNotice, setLegalCustomNotice] = useState(site.legal.customNotice);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
   useEffect(() => {
     setSiteName(site.name);
     setTagline(site.tagline);
     setDefaultLocale(site.defaultLocale);
+    setLegalPublisherName(site.legal.publisherName);
+    setLegalContactEmail(site.legal.contactEmail);
+    setLegalPublisherDetails(site.legal.publisherDetails);
+    setLegalHostingProvider(site.legal.hostingProvider);
+    setLegalCustomNotice(site.legal.customNotice);
   }, [site]);
 
   useEffect(() => {
@@ -104,6 +114,17 @@ export function AdminPage() {
     }
     if ((searchParams.get('q') || '').trim()) {
       setTab('videos');
+    }
+    const requestedTab = searchParams.get('tab');
+    if (
+      requestedTab === 'videos' ||
+      requestedTab === 'collections' ||
+      requestedTab === 'users' ||
+      requestedTab === 'shares' ||
+      requestedTab === 'keys' ||
+      requestedTab === 'settings'
+    ) {
+      setTab(requestedTab);
     }
   }, [searchParams]);
 
@@ -314,7 +335,18 @@ export function AdminPage() {
     const trimmedTagline = tagline.trim().slice(0, 80);
     await apiRequest('/api/admin/settings', {
       method: 'PUT',
-      body: JSON.stringify({ siteName: trimmedName, tagline: trimmedTagline, defaultLocale }),
+      body: JSON.stringify({
+        siteName: trimmedName,
+        tagline: trimmedTagline,
+        defaultLocale,
+        legal: {
+          publisherName: legalPublisherName.trim(),
+          contactEmail: legalContactEmail.trim(),
+          publisherDetails: legalPublisherDetails.trim(),
+          hostingProvider: legalHostingProvider.trim(),
+          customNotice: legalCustomNotice.trim(),
+        },
+      }),
     });
     try {
       const blob = await generateSiteOgCardBlob(trimmedName, trimmedTagline);
@@ -503,6 +535,7 @@ export function AdminPage() {
                 <tr>
                   <th className="px-4 py-3 font-medium">{t('admin.titleField')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.visibilityField')}</th>
+                  <th className="px-4 py-3 font-medium">{t('admin.viewsCol')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.durationCol')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.dateCol')}</th>
                   <th className="px-4 py-3 text-right font-medium" />
@@ -548,6 +581,11 @@ export function AdminPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
+                        {new Intl.NumberFormat(locale === 'fr' ? 'fr-FR' : 'en-US').format(
+                          v.viewsCount ?? 0,
+                        )}
+                      </td>
+                      <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
                         {formatDuration(v.durationSec)}
                       </td>
                       <td className="px-4 py-3 text-[var(--muted)]">
@@ -576,7 +614,7 @@ export function AdminPage() {
                 })}
                 {filteredVideos.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-[var(--muted)]">
+                    <td colSpan={6} className="px-4 py-10 text-center text-[var(--muted)]">
                       {t('common.noResults')}
                     </td>
                   </tr>
@@ -1165,46 +1203,140 @@ export function AdminPage() {
       {tab === 'settings' && (
         <form
           onSubmit={saveSettings}
-          className="max-w-lg space-y-4 rounded-lg border bg-[var(--surface)] p-5"
+          className="max-w-2xl space-y-6 rounded-lg border bg-[var(--surface)] p-5"
         >
-          <div>
-            <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.siteName')}</label>
-            <input
-              type="text"
-              required
-              value={siteName}
-              onChange={(e) => setSiteName(e.target.value)}
-              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <div className="mb-1 flex items-center justify-between text-xs text-[var(--muted)]">
-              <label>{t('admin.tagline')}</label>
-              <span className="tabular-nums">{tagline.length}/80</span>
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.siteName')}</label>
+              <input
+                type="text"
+                required
+                value={siteName}
+                onChange={(e) => setSiteName(e.target.value)}
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              />
             </div>
-            <input
-              type="text"
-              maxLength={80}
-              value={tagline}
-              onChange={(e) => setTagline(e.target.value)}
-              placeholder={t('admin.taglinePlaceholder')}
-              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
-            />
-            <p className="mt-1 text-[11px] text-[var(--muted)]">{t('admin.taglineHint')}</p>
+            <div>
+              <div className="mb-1 flex items-center justify-between text-xs text-[var(--muted)]">
+                <label>{t('admin.tagline')}</label>
+                <span className="tabular-nums">{tagline.length}/80</span>
+              </div>
+              <input
+                type="text"
+                maxLength={80}
+                value={tagline}
+                onChange={(e) => setTagline(e.target.value)}
+                placeholder={t('admin.taglinePlaceholder')}
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+              <p className="mt-1 text-[11px] text-[var(--muted)]">{t('admin.taglineHint')}</p>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted)]">
+                {t('admin.defaultLocale')}
+              </label>
+              <select
+                value={defaultLocale}
+                onChange={(e) => setDefaultLocale(e.target.value as 'fr' | 'en')}
+                className="rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              >
+                <option value="fr">Français</option>
+                <option value="en">English</option>
+              </select>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs text-[var(--muted)]">
-              {t('admin.defaultLocale')}
-            </label>
-            <select
-              value={defaultLocale}
-              onChange={(e) => setDefaultLocale(e.target.value as 'fr' | 'en')}
-              className="rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
-            >
-              <option value="fr">Français</option>
-              <option value="en">English</option>
-            </select>
+
+          <div className="space-y-4 border-t pt-5">
+            <div>
+              <h2 className="text-sm font-medium text-[var(--fg)]">
+                {t('admin.legalSectionTitle')}
+              </h2>
+              <p className="mt-1 text-xs text-[var(--muted)]">{t('admin.legalSectionHint')}</p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs text-[var(--muted)]">
+                  {t('admin.legalPublisherName')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={legalPublisherName}
+                  onChange={(e) => setLegalPublisherName(e.target.value)}
+                  placeholder={t('admin.legalPublisherPlaceholder')}
+                  className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[var(--muted)]">
+                  {t('admin.legalContactEmail')}
+                </label>
+                <input
+                  type="email"
+                  maxLength={200}
+                  value={legalContactEmail}
+                  onChange={(e) => setLegalContactEmail(e.target.value)}
+                  placeholder={t('admin.legalContactPlaceholder')}
+                  className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted)]">
+                {t('admin.legalPublisherDetails')}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={1000}
+                value={legalPublisherDetails}
+                onChange={(e) => setLegalPublisherDetails(e.target.value)}
+                placeholder={t('admin.legalPublisherDetailsPlaceholder')}
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between text-xs text-[var(--muted)]">
+                <label>{t('admin.legalHostingProvider')}</label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLegalHostingProvider(
+                      'Cloudflare, Inc. — 101 Townsend St, San Francisco, CA 94107, USA (https://www.cloudflare.com)',
+                    )
+                  }
+                  className="text-[11px] text-[var(--fg)]/80 underline underline-offset-2 hover:text-[var(--fg)]"
+                >
+                  {t('admin.legalFillCloudflare')}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                maxLength={400}
+                value={legalHostingProvider}
+                onChange={(e) => setLegalHostingProvider(e.target.value)}
+                placeholder={t('admin.legalHostingPlaceholder')}
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted)]">
+                {t('admin.legalCustomNotice')}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={2000}
+                value={legalCustomNotice}
+                onChange={(e) => setLegalCustomNotice(e.target.value)}
+                placeholder={t('admin.legalCustomNoticePlaceholder')}
+                className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+            </div>
           </div>
+
           <div className="flex items-center gap-3">
             <button
               type="submit"

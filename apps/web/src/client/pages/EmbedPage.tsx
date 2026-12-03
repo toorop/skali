@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { HlsPlayer } from '../components/player/HlsPlayer';
 import { apiRequest } from '../lib/api';
@@ -34,6 +34,12 @@ export function EmbedPage() {
       .catch(() => setFailed(true));
   }, [id, shareToken]);
 
+  const handleViewThresholdReached = useCallback(() => {
+    if (!id) return;
+    const shareSuffix = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
+    void apiRequest(`/api/videos/${id}/view${shareSuffix}`, { method: 'POST' }).catch(() => {});
+  }, [id, shareToken]);
+
   if (failed) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-black text-xs text-white/60">
@@ -59,6 +65,7 @@ export function EmbedPage() {
         autoPlay={autoPlay}
         muted={muted}
         embed
+        onViewThresholdReached={handleViewThresholdReached}
       />
     </div>
   );
