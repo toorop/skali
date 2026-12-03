@@ -274,10 +274,18 @@ struct BundleManifest {
     run_worker_first: Option<Vec<String>>,
 }
 
+fn de_vec_or_null<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct CfEnvelope<T> {
     success: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_or_null")]
     errors: Vec<CfApiError>,
     result: Option<T>,
 }
@@ -326,13 +334,36 @@ impl CloudflareApi {
                     .join("; ");
                 bail!("{op} failed (HTTP {status}): {msg}");
             }
-            Err(_) => {
-                let snippet = if text.len() > 300 {
-                    &text[..300]
-                } else {
-                    &text
-                };
-                bail!("{op} failed (HTTP {status}): {snippet}");
+            Err(parse_err) => {
+                let redacted = crate::updates::sanitize_diagnostics(&text);
+                let snippet: String = redacted.chars().take(300).collect();
+                bail!("{op} failed (HTTP {status}, parse: {parse_err}): {snippet}");
+            }
+        }
+    }
+
+    async fn parse_cf_empty(resp: reqwest::Response, op: &str) -> Result<()> {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if status.is_success() && text.trim().is_empty() {
+            return Ok(());
+        }
+        let parsed: Result<CfEnvelope<Value>, _> = serde_json::from_str(&text);
+        match parsed {
+            Ok(env) if env.success => Ok(()),
+            Ok(env) => {
+                let msg = env
+                    .errors
+                    .iter()
+                    .map(|e| format!("[{}] {}", e.code, e.message))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                bail!("{op} failed (HTTP {status}): {msg}");
+            }
+            Err(parse_err) => {
+                let redacted = crate::updates::sanitize_diagnostics(&text);
+                let snippet: String = redacted.chars().take(300).collect();
+                bail!("{op} failed (HTTP {status}, parse: {parse_err}): {snippet}");
             }
         }
     }
@@ -435,7 +466,7 @@ impl CloudflareApi {
     ) -> Result<Vec<Value>> {
         #[derive(Deserialize)]
         struct D1QueryResult {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "de_vec_or_null")]
             results: Vec<Value>,
         }
         let body = if params.is_empty() {
@@ -694,7 +725,7 @@ impl CloudflareApi {
         #[derive(Deserialize)]
         struct UploadSessionRes {
             jwt: String,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "de_vec_or_null")]
             buckets: Vec<Vec<String>>,
         }
 
@@ -738,14 +769,40 @@ impl CloudflareApi {
                 .await
                 .context("Failed uploading static assets bucket")?;
 
-            #[derive(Deserialize)]
-            struct BucketRes {
-                #[serde(default)]
-                jwt: Option<String>,
+            let up_status = up_resp.status();
+            let up_text = up_resp.text().await.unwrap_or_default();
+            let up_val: Value = serde_json::from_str(&up_text).map_err(|e| {
+                let redacted = crate::updates::sanitize_diagnostics(&up_text);
+                let snippet: String = redacted.chars().take(300).collect();
+                anyhow!("Upload static assets failed (HTTP {up_status}, parse: {e}): {snippet}")
+            })?;
+            if !up_val
+                .get("success")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                let msg = up_val
+                    .get("errors")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|e| {
+                                let code = e.get("code")?.as_i64()?;
+                                let m = e.get("message")?.as_str()?;
+                                Some(format!("[{code}] {m}"))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })
+                    .unwrap_or_default();
+                bail!("Upload static assets failed (HTTP {up_status}): {msg}");
             }
-            let bres: BucketRes = Self::parse_cf(up_resp, "Upload static assets").await?;
-            if let Some(jwt) = bres.jwt {
-                completion_jwt = jwt;
+            if let Some(jwt) = up_val
+                .get("result")
+                .and_then(|r| r.get("jwt"))
+                .and_then(|v| v.as_str())
+            {
+                completion_jwt = jwt.to_string();
             }
         }
 
@@ -852,7 +909,7 @@ impl CloudflareApi {
     ) -> Result<Vec<CfDeployment>> {
         #[derive(Deserialize)]
         struct DeploymentsWrap {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "de_vec_or_null")]
             deployments: Vec<CfDeployment>,
         }
         let resp = self
@@ -908,11 +965,195 @@ impl CloudflareApi {
         let _: Value = Self::parse_cf(resp, "Rollback Cloudflare Worker").await?;
         Ok(version_id)
     }
+
+    pub async fn delete_worker(&self, account_id: &str, script_name: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(format!(
+                "{CF_API_BASE}/accounts/{account_id}/workers/scripts/{script_name}?force=true"
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Failed deleting Cloudflare Worker")?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::parse_cf_empty(resp, "Delete Cloudflare Worker").await
+    }
+
+    pub async fn delete_d1_database(&self, account_id: &str, database_id: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(format!(
+                "{CF_API_BASE}/accounts/{account_id}/d1/database/{database_id}"
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Failed deleting Cloudflare D1 database")?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::parse_cf_empty(resp, "Delete Cloudflare D1 database").await
+    }
+
+    pub async fn empty_and_delete_r2_bucket(
+        &self,
+        account_id: &str,
+        bucket_name: &str,
+        on_event: &mut impl FnMut(DeployEvent),
+    ) -> Result<usize> {
+        use futures::stream::{self, StreamExt};
+
+        let mut total_deleted = 0usize;
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let mut url = format!(
+                "{CF_API_BASE}/accounts/{account_id}/r2/buckets/{bucket_name}/objects?per_page=1000"
+            );
+            if let Some(c) = &cursor {
+                url.push_str("&cursor=");
+                url.push_str(&crate::updates::percent_encode(c));
+            }
+            let resp = self
+                .http
+                .get(&url)
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context("Failed listing R2 bucket objects")?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(total_deleted);
+            }
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            let val: Value = serde_json::from_str(&text).map_err(|e| {
+                let redacted = crate::updates::sanitize_diagnostics(&text);
+                let snippet: String = redacted.chars().take(300).collect();
+                anyhow!("List R2 objects failed (HTTP {status}, parse: {e}): {snippet}")
+            })?;
+            if !val
+                .get("success")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                let msg = val
+                    .get("errors")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })
+                    .unwrap_or_default();
+                bail!("List R2 objects failed (HTTP {status}): {msg}");
+            }
+
+            let keys: Vec<String> = val
+                .get("result")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| o.get("key").and_then(|k| k.as_str()).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let next_cursor = val.get("result_info").and_then(|ri| {
+                let truncated = ri
+                    .get("is_truncated")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if truncated {
+                    ri.get("cursor")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            });
+
+            if !keys.is_empty() {
+                let count = keys.len();
+                on_event(DeployEvent::Log(format!(
+                    "Deleting {count} object(s) from R2 bucket {bucket_name}…"
+                )));
+                let http = self.http.clone();
+                let token = self.token.clone();
+                let acc = account_id.to_string();
+                let bkt = bucket_name.to_string();
+
+                let results: Vec<Result<()>> = stream::iter(keys)
+                    .map(move |key| {
+                        let http = http.clone();
+                        let token = token.clone();
+                        let acc = acc.clone();
+                        let bkt = bkt.clone();
+                        async move {
+                            // Cloudflare R2 REST API requires literal `/` path separators
+                            let encoded_key = key
+                                .split('/')
+                                .map(crate::updates::percent_encode)
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            let del_resp = http
+                                .delete(format!(
+                                    "{CF_API_BASE}/accounts/{acc}/r2/buckets/{bkt}/objects/{encoded_key}"
+                                ))
+                                .bearer_auth(&token)
+                                .send()
+                                .await
+                                .with_context(|| format!("Failed deleting R2 object {key}"))?;
+                            if del_resp.status() == reqwest::StatusCode::NOT_FOUND
+                                || del_resp.status().is_success()
+                            {
+                                return Ok(());
+                            }
+                            let st = del_resp.status();
+                            let body = del_resp.text().await.unwrap_or_default();
+                            bail!("Delete R2 object {key} failed (HTTP {st}): {body}");
+                        }
+                    })
+                    .buffer_unordered(8)
+                    .collect()
+                    .await;
+
+                for r in results {
+                    r?;
+                }
+                total_deleted += count;
+            }
+
+            if let Some(nc) = next_cursor {
+                cursor = Some(nc);
+            } else {
+                break;
+            }
+        }
+
+        let del_bkt = self
+            .http
+            .delete(format!(
+                "{CF_API_BASE}/accounts/{account_id}/r2/buckets/{bucket_name}"
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Failed deleting Cloudflare R2 bucket")?;
+        if del_bkt.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(total_deleted);
+        }
+        Self::parse_cf_empty(del_bkt, "Delete Cloudflare R2 bucket").await?;
+        Ok(total_deleted)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct CfDeployment {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_or_null")]
     versions: Vec<CfDeploymentVersion>,
 }
 
@@ -1474,18 +1715,71 @@ pub async fn rollback_instance(
         .await?;
 
     let mut updated = meta;
-    let old_cur_ver = updated.deployed_web_version.clone();
-    let old_cur_vid = updated.current_cf_version_id.clone();
     updated.deployed_web_version = updated.previous_web_version.clone();
     updated.current_cf_version_id = Some(rolled_vid.clone());
-    updated.previous_web_version = old_cur_ver;
-    updated.previous_cf_version_id = old_cur_vid;
+    updated.previous_web_version = None;
+    updated.previous_cf_version_id = None;
     instance.cloudflare = Some(updated);
 
     on_event(DeployEvent::Log(format!(
         "Rollback active on Cloudflare version {rolled_vid}"
     )));
     Ok((instance, rolled_vid))
+}
+
+/// Permanently deletes a Cloudflare-managed Skali instance:
+/// Worker script (+ custom domains), D1 database, and R2 bucket (including all stored videos).
+pub async fn destroy_instance(
+    api_token: &str,
+    instance: &InstanceConfig,
+    mut on_event: impl FnMut(DeployEvent),
+) -> Result<()> {
+    let cf = CloudflareApi::new(api_token)?;
+    let meta = instance.cloudflare.as_ref().ok_or_else(|| {
+        anyhow!(
+            "Instance '{}' is not managed via Cloudflare API",
+            instance.name
+        )
+    })?;
+
+    on_event(DeployEvent::Step {
+        step: 1,
+        total: 3,
+        message: format!("Deleting Cloudflare Worker ({})…", meta.script_name),
+    });
+    cf.delete_worker(&meta.account_id, &meta.script_name)
+        .await?;
+    on_event(DeployEvent::Log(format!(
+        "Worker deleted: {}",
+        meta.script_name
+    )));
+
+    on_event(DeployEvent::Step {
+        step: 2,
+        total: 3,
+        message: format!("Deleting D1 database ({})…", meta.d1_database_name),
+    });
+    cf.delete_d1_database(&meta.account_id, &meta.d1_database_id)
+        .await?;
+    on_event(DeployEvent::Log(format!(
+        "D1 database deleted: {}",
+        meta.d1_database_name
+    )));
+
+    on_event(DeployEvent::Step {
+        step: 3,
+        total: 3,
+        message: format!("Emptying & deleting R2 bucket ({})…", meta.r2_bucket_name),
+    });
+    let removed_objs = cf
+        .empty_and_delete_r2_bucket(&meta.account_id, &meta.r2_bucket_name, &mut on_event)
+        .await?;
+    on_event(DeployEvent::Log(format!(
+        "R2 bucket deleted: {} ({removed_objs} object(s) removed)",
+        meta.r2_bucket_name
+    )));
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1731,5 +2025,23 @@ mod tests {
         assert_eq!(bundle.assets.len(), 1);
         assert!(bundle.assets.contains_key("/index.html"));
         assert_eq!(bundle.migrations.len(), 1);
+    }
+
+    #[test]
+    fn deserializes_cloudflare_null_arrays() {
+        #[derive(Deserialize)]
+        struct Session {
+            jwt: String,
+            #[serde(default, deserialize_with = "de_vec_or_null")]
+            buckets: Vec<Vec<String>>,
+        }
+        let null_json =
+            r#"{"success":true,"errors":null,"result":{"jwt":"cfwau_tok","buckets":null}}"#;
+        let env: CfEnvelope<Session> = serde_json::from_str(null_json).unwrap();
+        assert!(env.success);
+        assert!(env.errors.is_empty());
+        let res = env.result.unwrap();
+        assert_eq!(res.jwt, "cfwau_tok");
+        assert!(res.buckets.is_empty());
     }
 }

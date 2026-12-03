@@ -5,7 +5,7 @@ use iced::stream;
 use skali_core::config::InstanceConfig;
 use skali_core::deploy::{
     BundleSource, DeployEvent, DeployNewParams, DeployResult, deploy_new_instance,
-    rollback_instance, update_instance,
+    destroy_instance, rollback_instance, update_instance,
 };
 use skali_core::encode::HwAccelPreference;
 use skali_core::ffmpeg::{DownloadProgress, FfmpegBins, download_managed_ffmpeg};
@@ -162,6 +162,31 @@ pub fn rollback_instance_stream(
             .map(|(inst, vid)| (Box::new(inst), vid))
             .map_err(|e| e.to_string());
             let _ = sender.send(RollbackStreamEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum DestroyStreamEvent {
+    Progress(DeployEvent),
+    Done(Result<String, String>),
+}
+
+pub fn destroy_instance_stream(
+    api_token: String,
+    instance: InstanceConfig,
+) -> impl Stream<Item = DestroyStreamEvent> {
+    stream::channel(
+        64,
+        move |mut sender: mpsc::Sender<DestroyStreamEvent>| async move {
+            let name = instance.name.clone();
+            let res = destroy_instance(&api_token, &instance, |ev| {
+                let _ = sender.try_send(DestroyStreamEvent::Progress(ev));
+            })
+            .await
+            .map(|()| name)
+            .map_err(|e| e.to_string());
+            let _ = sender.send(DestroyStreamEvent::Done(res)).await;
         },
     )
 }

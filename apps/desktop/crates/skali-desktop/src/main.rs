@@ -37,9 +37,9 @@ use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
 
 use crate::i18n::strings;
 use crate::worker::{
-    DeployStreamEvent, FfmpegDownloadEvent, RollbackStreamEvent, WorkerEvent, YtdlpDownloadEvent,
-    deploy_new_stream, download_ffmpeg_stream, download_ytdlp_stream, rollback_instance_stream,
-    run_job_stream, update_instance_stream,
+    DeployStreamEvent, DestroyStreamEvent, FfmpegDownloadEvent, RollbackStreamEvent, WorkerEvent,
+    YtdlpDownloadEvent, deploy_new_stream, destroy_instance_stream, download_ffmpeg_stream,
+    download_ytdlp_stream, rollback_instance_stream, run_job_stream, update_instance_stream,
 };
 
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -137,6 +137,7 @@ enum CfWizardStep {
     Token,
     EnableR2,
     Configure,
+    Done,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,11 +214,13 @@ struct App {
     yt_selected_ids: HashSet<String>,
 
     // Instance manual form & mode
-    inst_mode: InstanceViewMode,
+    inst_mode: Option<InstanceViewMode>,
     inst_name: String,
     inst_url: String,
     inst_key: String,
     inst_feedback: Option<String>,
+    inst_remove_target: Option<String>,
+    inst_remove_confirm_input: String,
 
     // Cloudflare deploy / update / rollback state
     cf_step: CfWizardStep,
@@ -235,12 +238,15 @@ struct App {
     cf_region: CfRegion,
     cf_show_advanced: bool,
     cf_script_name: String,
+    cf_script_name_edited: bool,
     cf_local_bundle_input: String,
     cf_deploying: bool,
     cf_deploy_step: String,
     cf_deploy_progress: f32,
     cf_deploy_logs: Vec<String>,
+    cf_deploy_logs_copied: bool,
     cf_deploy_error: Option<String>,
+    cf_last_deployed: Option<(String, String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -279,6 +285,9 @@ enum Message {
     InstKeyChanged(String),
     SaveInstance,
     ActivateInstance(String),
+    PromptRemoveInstance(String),
+    CancelRemoveInstance,
+    RemoveConfirmInputChanged(String),
     RemoveInstance(String),
     TestInstance(String),
     InstanceTestResult(Result<String, String>),
@@ -293,6 +302,8 @@ enum Message {
     ToggleBugReport,
     OpenGithubBugReport,
     CopyDiagnosticReport,
+    CopyDeployLogs,
+    ClearDeployLogs,
 
     // Cloudflare Deploy / Update / Rollback
     CfSetStep(CfWizardStep),
@@ -313,8 +324,10 @@ enum Message {
     CfStartDeploy,
     CfStartUpdate(String),
     CfStartRollback(String),
+    CfStartDestroy(String),
     CfDeployEvent(DeployStreamEvent),
     CfRollbackEvent(RollbackStreamEvent),
+    CfDestroyEvent(DestroyStreamEvent),
 
     // Settings / FFmpeg / yt-dlp
     SelectHwPref(HwAccelPreference),
@@ -348,6 +361,15 @@ impl App {
         let mut queue = PublishQueue::load().unwrap_or_default();
         // Reset any jobs left in-flight from an abrupt previous exit so they don't look stuck
         let mut queue_dirty = false;
+        let known_instances: HashSet<&str> =
+            config.instances.iter().map(|i| i.name.as_str()).collect();
+        let before_len = queue.jobs.len();
+        queue
+            .jobs
+            .retain(|j| known_instances.contains(j.instance_name.as_str()));
+        if queue.jobs.len() != before_len {
+            queue_dirty = true;
+        }
         for job in &mut queue.jobs {
             if matches!(job.status, JobStatus::Downloading | JobStatus::Encoding) {
                 job.status = JobStatus::Pending;
@@ -381,9 +403,9 @@ impl App {
             CfWizardStep::Token
         };
         let inst_mode = if config.instances.is_empty() {
-            InstanceViewMode::Deploy
+            Some(InstanceViewMode::Deploy)
         } else {
-            InstanceViewMode::Connect
+            None
         };
         let active_inst_for_health = config.active_instance_config().cloned();
 
@@ -421,6 +443,8 @@ impl App {
             inst_url: String::new(),
             inst_key: String::new(),
             inst_feedback: None,
+            inst_remove_target: None,
+            inst_remove_confirm_input: String::new(),
             cf_step,
             cf_token_input,
             cf_verifying: false,
@@ -436,12 +460,15 @@ impl App {
             cf_region: detect_default_region(),
             cf_show_advanced: false,
             cf_script_name: "skali".to_string(),
-            cf_local_bundle_input: String::new(),
+            cf_script_name_edited: false,
+            cf_local_bundle_input: std::env::var("SKALI_WEB_BUNDLE").unwrap_or_default(),
             cf_deploying: false,
             cf_deploy_step: String::new(),
             cf_deploy_progress: 0.0,
             cf_deploy_logs: Vec::new(),
+            cf_deploy_logs_copied: false,
             cf_deploy_error: None,
+            cf_last_deployed: None,
         };
 
         // Support "Open With Skali" / passing video file paths as CLI arguments
@@ -875,7 +902,18 @@ impl App {
 
             // Instances
             Message::SetInstanceMode(mode) => {
-                self.inst_mode = mode;
+                if self.inst_mode == Some(mode) {
+                    self.inst_mode = None;
+                    return Task::none();
+                }
+                self.inst_mode = Some(mode);
+                if mode == InstanceViewMode::Deploy
+                    && !self.cf_token_input.trim().is_empty()
+                    && self.cf_accounts.is_empty()
+                    && !self.cf_verifying
+                {
+                    return Task::done(Message::CfVerifyToken);
+                }
                 Task::none()
             }
             Message::InstNameChanged(v) => {
@@ -937,9 +975,33 @@ impl App {
                 }
                 Task::none()
             }
+            Message::PromptRemoveInstance(name) => {
+                if self.inst_remove_target.as_deref() == Some(name.as_str()) {
+                    self.inst_remove_target = None;
+                } else {
+                    self.inst_remove_target = Some(name);
+                }
+                self.inst_remove_confirm_input.clear();
+                Task::none()
+            }
+            Message::CancelRemoveInstance => {
+                self.inst_remove_target = None;
+                self.inst_remove_confirm_input.clear();
+                Task::none()
+            }
+            Message::RemoveConfirmInputChanged(v) => {
+                self.inst_remove_confirm_input = v;
+                Task::none()
+            }
             Message::RemoveInstance(name) => {
                 self.config.remove_instance(&name);
                 self.instance_web_versions.remove(&name);
+                self.queue.jobs.retain(|j| j.instance_name != name);
+                let _ = self.queue.save();
+                if self.inst_remove_target.as_deref() == Some(name.as_str()) {
+                    self.inst_remove_target = None;
+                    self.inst_remove_confirm_input.clear();
+                }
                 let _ = self.config.save();
                 Task::none()
             }
@@ -1076,6 +1138,17 @@ impl App {
                 self.bug_copied = true;
                 clipboard::write(report)
             }
+            Message::CopyDeployLogs => {
+                let text = self.cf_deploy_logs.join("\n");
+                self.cf_deploy_logs_copied = true;
+                clipboard::write(text)
+            }
+            Message::ClearDeployLogs => {
+                self.cf_deploy_logs.clear();
+                self.cf_deploy_error = None;
+                self.cf_deploy_logs_copied = false;
+                Task::none()
+            }
 
             // Cloudflare Deploy / Update / Rollback
             Message::CfSetStep(step) => {
@@ -1194,6 +1267,9 @@ impl App {
                 Task::none()
             }
             Message::CfSiteNameChanged(v) => {
+                if !self.cf_script_name_edited {
+                    self.cf_script_name = slugify_worker_name(&v);
+                }
                 self.cf_site_name = v;
                 Task::none()
             }
@@ -1222,6 +1298,7 @@ impl App {
                 Task::none()
             }
             Message::CfScriptNameChanged(v) => {
+                self.cf_script_name_edited = !v.trim().is_empty();
                 self.cf_script_name = v;
                 Task::none()
             }
@@ -1288,6 +1365,7 @@ impl App {
                 self.cf_deploy_progress = 0.05;
                 self.cf_deploy_step = "Starting Cloudflare deployment…".to_string();
                 self.cf_deploy_logs.clear();
+                self.cf_deploy_logs_copied = false;
 
                 let params = DeployNewParams {
                     api_token: token,
@@ -1327,7 +1405,8 @@ impl App {
                     saved
                 } else {
                     self.tab = Tab::Instances;
-                    self.inst_mode = InstanceViewMode::Deploy;
+                    self.inst_mode = Some(InstanceViewMode::Deploy);
+                    self.cf_step = CfWizardStep::Token;
                     self.cf_deploy_error =
                         Some("Enter your Cloudflare API token to update.".to_string());
                     return Task::none();
@@ -1344,6 +1423,7 @@ impl App {
                 self.cf_deploy_progress = 0.1;
                 self.cf_deploy_step = format!("Updating {}…", inst.name);
                 self.cf_deploy_logs.clear();
+                self.cf_deploy_logs_copied = false;
                 Task::run(
                     update_instance_stream(token, inst, bundle_source),
                     Message::CfDeployEvent,
@@ -1376,9 +1456,52 @@ impl App {
                 self.cf_deploy_progress = 0.5;
                 self.cf_deploy_step = format!("Rolling back {}…", inst.name);
                 self.cf_deploy_logs.clear();
+                self.cf_deploy_logs_copied = false;
                 Task::run(
                     rollback_instance_stream(token, inst),
                     Message::CfRollbackEvent,
+                )
+            }
+            Message::CfStartDestroy(inst_name) => {
+                if self.cf_deploying {
+                    return Task::none();
+                }
+                if self.inst_remove_confirm_input.trim() != inst_name {
+                    return Task::none();
+                }
+                let Some(inst) = self
+                    .config
+                    .instances
+                    .iter()
+                    .find(|i| i.name == inst_name)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let Some(token) = (!self.cf_token_input.trim().is_empty())
+                    .then(|| self.cf_token_input.trim().to_string())
+                    .or_else(|| self.config.cloudflare_api_token.clone())
+                else {
+                    self.inst_mode = Some(InstanceViewMode::Deploy);
+                    self.cf_step = CfWizardStep::Token;
+                    self.cf_deploy_error = Some(
+                        "Enter your Cloudflare API token to delete Cloudflare resources."
+                            .to_string(),
+                    );
+                    return Task::none();
+                };
+
+                self.inst_remove_target = None;
+                self.inst_remove_confirm_input.clear();
+                self.cf_deploying = true;
+                self.cf_deploy_error = None;
+                self.cf_deploy_progress = 0.1;
+                self.cf_deploy_step = format!("Deleting {} from Cloudflare…", inst.name);
+                self.cf_deploy_logs.clear();
+                self.cf_deploy_logs_copied = false;
+                Task::run(
+                    destroy_instance_stream(token, inst),
+                    Message::CfDestroyEvent,
                 )
             }
             Message::CfDeployEvent(ev) => {
@@ -1417,7 +1540,10 @@ impl App {
                                 );
                                 self.cf_deploy_step = done_msg.clone();
                                 self.cf_deploy_logs.push(done_msg);
-                                self.inst_feedback = Some(format!("Deployed {name} -> {url}"));
+                                self.cf_last_deployed =
+                                    Some((name.clone(), url.clone(), deployed.web_version));
+                                self.cf_step = CfWizardStep::Done;
+                                self.inst_feedback = Some(format!("✓ {name} → {url}"));
                             }
                             Err(err) => {
                                 let clean = sanitize_diagnostics(&err).trim().to_string();
@@ -1465,6 +1591,47 @@ impl App {
                                 self.cf_deploy_error = Some(clean);
                             }
                         }
+                    }
+                }
+                Task::none()
+            }
+            Message::CfDestroyEvent(ev) => {
+                match ev {
+                    DestroyStreamEvent::Progress(DeployEvent::Step {
+                        step,
+                        total,
+                        message,
+                    }) => {
+                        self.cf_deploy_progress = (step as f32 / total.max(1) as f32).min(0.95);
+                        let line = format!("[{step}/{total}] {message}");
+                        self.cf_deploy_step = line.clone();
+                        logging::push_diagnostic_line(&line);
+                        self.cf_deploy_logs.push(line);
+                    }
+                    DestroyStreamEvent::Progress(DeployEvent::Log(line)) => {
+                        let clean = sanitize_diagnostics(&line).trim().to_string();
+                        logging::push_diagnostic_line(&clean);
+                        self.cf_deploy_logs.push(clean);
+                    }
+                    DestroyStreamEvent::Done(Ok(name)) => {
+                        self.cf_deploying = false;
+                        self.cf_deploy_progress = 1.0;
+                        self.config.remove_instance(&name);
+                        self.instance_web_versions.remove(&name);
+                        self.queue.jobs.retain(|j| j.instance_name != name);
+                        let _ = self.queue.save();
+                        let _ = self.config.save();
+                        let msg = format!("Deleted {name} from Cloudflare and removed from app");
+                        self.cf_deploy_step = msg.clone();
+                        self.cf_deploy_logs.push(msg.clone());
+                        self.inst_feedback = Some(format!("✓ {msg}"));
+                    }
+                    DestroyStreamEvent::Done(Err(err)) => {
+                        self.cf_deploying = false;
+                        let clean = sanitize_diagnostics(&err).trim().to_string();
+                        logging::push_diagnostic_line(&format!("DELETE ERROR: {clean}"));
+                        self.cf_deploy_logs.push(format!("ERROR: {clean}"));
+                        self.cf_deploy_error = Some(clean);
                     }
                 }
                 Task::none()
@@ -2565,7 +2732,7 @@ impl App {
                 button(text(s.inst_mode_deploy).size(12))
                     .on_press(Message::SetInstanceMode(InstanceViewMode::Deploy))
                     .padding([7, 14])
-                    .style(if self.inst_mode == InstanceViewMode::Deploy {
+                    .style(if self.inst_mode == Some(InstanceViewMode::Deploy) {
                         primary_btn
                     } else {
                         secondary_btn
@@ -2577,7 +2744,7 @@ impl App {
                 button(text(s.inst_mode_connect).size(12))
                     .on_press(Message::SetInstanceMode(InstanceViewMode::Connect))
                     .padding([7, 14])
-                    .style(if self.inst_mode == InstanceViewMode::Connect {
+                    .style(if self.inst_mode == Some(InstanceViewMode::Connect) {
                         primary_btn
                     } else {
                         secondary_btn
@@ -2593,41 +2760,44 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let setup_panel: Element<'_, Message> = match self.inst_mode {
-            InstanceViewMode::Connect => container(
-                column![
-                    text_input(s.instance_name, &self.inst_name)
-                        .on_input(Message::InstNameChanged)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(clean_input),
-                    text_input(s.instance_url, &self.inst_url)
-                        .on_input(Message::InstUrlChanged)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(clean_input),
-                    text_input(s.instance_key, &self.inst_key)
-                        .on_input(Message::InstKeyChanged)
-                        .secure(true)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(clean_input),
-                    row![
-                        button(text(s.save_instance).size(12))
-                            .on_press(Message::SaveInstance)
-                            .padding([7, 14])
-                            .style(primary_btn),
+        let setup_panel: Option<Element<'_, Message>> = match self.inst_mode {
+            None => None,
+            Some(InstanceViewMode::Connect) => Some(
+                container(
+                    column![
+                        text_input(s.instance_name, &self.inst_name)
+                            .on_input(Message::InstNameChanged)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(clean_input),
+                        text_input(s.instance_url, &self.inst_url)
+                            .on_input(Message::InstUrlChanged)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(clean_input),
+                        text_input(s.instance_key, &self.inst_key)
+                            .on_input(Message::InstKeyChanged)
+                            .secure(true)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(clean_input),
+                        row![
+                            button(text(s.save_instance).size(12))
+                                .on_press(Message::SaveInstance)
+                                .padding([7, 14])
+                                .style(primary_btn),
+                        ]
+                        .align_y(Alignment::Center),
                     ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(10),
-            )
-            .padding(16)
-            .width(Length::Fill)
-            .style(surface_box)
-            .into(),
+                    .spacing(10),
+                )
+                .padding(16)
+                .width(Length::Fill)
+                .style(surface_box)
+                .into(),
+            ),
 
-            InstanceViewMode::Deploy => {
+            Some(InstanceViewMode::Deploy) => {
                 let mut cf_col = column![].spacing(10);
 
                 match self.cf_step {
@@ -2684,6 +2854,13 @@ impl App {
                                 ]
                                 .spacing(10),
                             );
+                    }
+                    CfWizardStep::Token if self.cf_verifying => {
+                        cf_col = cf_col.push(
+                            text(format!("{}…", s.cf_step1_title))
+                                .size(13)
+                                .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                        );
                     }
                     CfWizardStep::Token => {
                         cf_col = cf_col
@@ -3014,74 +3191,159 @@ impl App {
                             .align_y(Alignment::Center),
                         );
                     }
-                }
-
-                if self.cf_deploying
-                    || !self.cf_deploy_logs.is_empty()
-                    || self.cf_deploy_error.is_some()
-                {
-                    if self.cf_deploying {
-                        cf_col = cf_col
-                            .push(progress_bar(0.0..=1.0, self.cf_deploy_progress))
-                            .push(
-                                text(&self.cf_deploy_step)
-                                    .size(11)
-                                    .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
-                            );
-                    }
-                    if let Some(err) = &self.cf_deploy_error {
-                        cf_col = cf_col.push(
-                            row![
-                                text(err)
-                                    .size(11)
-                                    .color(Color::from_rgb8(0xF8, 0x71, 0x71))
-                                    .width(Length::Fill),
-                                button(text(s.report_bug).size(11))
-                                    .on_press(Message::ToggleBugReport)
-                                    .padding([5, 10])
-                                    .style(danger_btn),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        );
-                    }
-                    if !self.cf_deploy_logs.is_empty() {
-                        let log_text = self.cf_deploy_logs.join("\n");
-                        cf_col = cf_col.push(
-                            container(
-                                column![
-                                    text(s.deploy_logs)
-                                        .size(10)
-                                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
-                                    text(log_text)
-                                        .size(11)
-                                        .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
-                                ]
-                                .spacing(4),
-                            )
-                            .padding(10)
-                            .width(Length::Fill)
-                            .style(|_| container::Style {
-                                background: Some(Background::Color(Color::from_rgb8(
-                                    0x09, 0x0A, 0x0D,
-                                ))),
-                                border: Border {
-                                    color: Color::from_rgb8(0x23, 0x27, 0x33),
-                                    width: 1.0,
-                                    radius: 6.0.into(),
-                                },
-                                ..Default::default()
-                            }),
-                        );
+                    CfWizardStep::Done => {
+                        let (inst_name, site_url, ver) = self
+                            .cf_last_deployed
+                            .clone()
+                            .unwrap_or_else(|| (String::new(), String::new(), String::new()));
+                        cf_col =
+                            cf_col
+                                .push(
+                                    text(format!("✓ {}", s.cf_done_title))
+                                        .size(15)
+                                        .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
+                                )
+                                .push(
+                                    text(format!("{site_url}  (v{ver})"))
+                                        .size(12)
+                                        .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
+                                )
+                                .push(
+                                    row![
+                                        with_tip(
+                                            button(text(s.open_admin).size(12))
+                                                .on_press_maybe((!inst_name.is_empty()).then_some(
+                                                    Message::OpenAdminMagicLogin(inst_name)
+                                                ))
+                                                .padding([8, 16])
+                                                .style(primary_btn),
+                                            s.open_admin_tip,
+                                            tooltip::Position::Top,
+                                        ),
+                                        button(text(s.cf_done_publish_btn).size(12))
+                                            .on_press(Message::SwitchTab(Tab::Publish))
+                                            .padding([8, 16])
+                                            .style(secondary_btn),
+                                        Space::new().width(Length::Fill),
+                                        button(text(s.cf_done_another_btn).size(11))
+                                            .on_press(Message::CfSetStep(CfWizardStep::Configure))
+                                            .padding([6, 12])
+                                            .style(footer_link_btn),
+                                    ]
+                                    .spacing(10)
+                                    .align_y(Alignment::Center),
+                                );
                     }
                 }
 
-                container(cf_col)
-                    .padding(16)
+                Some(
+                    container(cf_col)
+                        .padding(16)
+                        .width(Length::Fill)
+                        .style(surface_box)
+                        .into(),
+                )
+            }
+        };
+
+        let ops_panel: Option<Element<'_, Message>> = if self.cf_deploying
+            || !self.cf_deploy_logs.is_empty()
+            || self.cf_deploy_error.is_some()
+        {
+            let mut ops_col = column![].spacing(10);
+            if self.cf_deploying {
+                ops_col = ops_col
+                    .push(progress_bar(0.0..=1.0, self.cf_deploy_progress))
+                    .push(
+                        text(&self.cf_deploy_step)
+                            .size(11)
+                            .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                    );
+            } else {
+                let mut top_row = row![].spacing(8).align_y(Alignment::Center);
+                if let Some(err) = &self.cf_deploy_error {
+                    top_row = top_row
+                        .push(
+                            text(err)
+                                .size(11)
+                                .color(Color::from_rgb8(0xF8, 0x71, 0x71))
+                                .width(Length::Fill),
+                        )
+                        .push(
+                            button(text(s.report_bug).size(11))
+                                .on_press(Message::ToggleBugReport)
+                                .padding([5, 10])
+                                .style(danger_btn),
+                        );
+                } else {
+                    top_row = top_row.push(
+                        text(&self.cf_deploy_step)
+                            .size(11)
+                            .color(Color::from_rgb8(0x6E, 0xE7, 0xB7))
+                            .width(Length::Fill),
+                    );
+                }
+                top_row = top_row.push(
+                    button(text("✕").size(11))
+                        .on_press(Message::ClearDeployLogs)
+                        .padding([5, 9])
+                        .style(secondary_btn),
+                );
+                ops_col = ops_col.push(top_row);
+            }
+            if !self.cf_deploy_logs.is_empty() {
+                let log_text = self.cf_deploy_logs.join("\n");
+                let copy_label = if self.cf_deploy_logs_copied {
+                    s.copied_short
+                } else {
+                    s.copy_logs
+                };
+                let log_header = row![
+                    text(s.deploy_logs)
+                        .size(10)
+                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                    Space::new().width(Length::Fill),
+                    button(text(copy_label).size(10))
+                        .on_press(Message::CopyDeployLogs)
+                        .padding([3, 8])
+                        .style(secondary_btn),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                ops_col = ops_col.push(
+                    container(
+                        column![
+                            log_header,
+                            text(log_text)
+                                .size(11)
+                                .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
+                        ]
+                        .spacing(6),
+                    )
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x09, 0x0A, 0x0D))),
+                        border: Border {
+                            color: Color::from_rgb8(0x23, 0x27, 0x33),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+
+            Some(
+                container(ops_col)
+                    .padding(14)
                     .width(Length::Fill)
                     .style(surface_box)
-                    .into()
-            }
+                    .into(),
+            )
+        } else {
+            None
         };
 
         let mut list = column![].spacing(8);
@@ -3203,14 +3465,17 @@ impl App {
 
             actions = actions.push(with_tip(
                 button(text(s.remove).size(11))
-                    .on_press(Message::RemoveInstance(inst.name.clone()))
+                    .on_press_maybe(
+                        (!self.cf_deploying)
+                            .then(|| Message::PromptRemoveInstance(inst.name.clone())),
+                    )
                     .padding([5, 10])
                     .style(danger_btn),
                 s.remove_inst_tip,
                 tooltip::Position::Bottom,
             ));
 
-            let card = container(
+            let mut card_col = column![
                 row![
                     column![
                         title_row,
@@ -3224,16 +3489,127 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            )
-            .padding([12, 14])
-            .width(Length::Fill)
-            .style(surface_box);
+            ]
+            .spacing(10);
+
+            if self.inst_remove_target.as_deref() == Some(inst.name.as_str()) {
+                let mut confirm_col = column![].spacing(8);
+                if let Some(cf_meta) = &inst.cloudflare {
+                    let exact_match = self.inst_remove_confirm_input.trim() == inst.name;
+                    confirm_col = confirm_col
+                        .push(
+                            row![
+                                button(text(s.remove_local_only_btn).size(11))
+                                    .on_press(Message::RemoveInstance(inst.name.clone()))
+                                    .padding([6, 12])
+                                    .style(secondary_btn),
+                                text(s.remove_local_only_hint)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .push(rule::horizontal(1))
+                        .push(
+                            text(s.remove_cf_danger_title)
+                                .size(12)
+                                .color(Color::from_rgb8(0xF8, 0x71, 0x71)),
+                        )
+                        .push(
+                            text(format!(
+                                "Worker: {} · D1: {} · R2: {}",
+                                cf_meta.script_name,
+                                cf_meta.d1_database_name,
+                                cf_meta.r2_bucket_name
+                            ))
+                            .size(11)
+                            .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
+                        )
+                        .push(
+                            text(s.remove_cf_type_name)
+                                .size(11)
+                                .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
+                        )
+                        .push(
+                            row![
+                                text_input(&inst.name, &self.inst_remove_confirm_input)
+                                    .on_input(Message::RemoveConfirmInputChanged)
+                                    .size(12)
+                                    .padding([6, 10])
+                                    .width(Length::Fixed(220.0))
+                                    .style(clean_input),
+                                button(text(s.remove_cf_confirm_btn).size(11))
+                                    .on_press_maybe(
+                                        (exact_match && !self.cf_deploying)
+                                            .then(|| Message::CfStartDestroy(inst.name.clone())),
+                                    )
+                                    .padding([6, 12])
+                                    .style(danger_btn),
+                                button(text(s.cancel_btn).size(11))
+                                    .on_press(Message::CancelRemoveInstance)
+                                    .padding([6, 12])
+                                    .style(secondary_btn),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        );
+                } else {
+                    confirm_col = confirm_col
+                        .push(
+                            text(s.remove_manual_confirm)
+                                .size(11)
+                                .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
+                        )
+                        .push(
+                            row![
+                                button(text(s.remove_local_only_btn).size(11))
+                                    .on_press(Message::RemoveInstance(inst.name.clone()))
+                                    .padding([6, 12])
+                                    .style(danger_btn),
+                                button(text(s.cancel_btn).size(11))
+                                    .on_press(Message::CancelRemoveInstance)
+                                    .padding([6, 12])
+                                    .style(secondary_btn),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        );
+                }
+
+                card_col = card_col.push(
+                    container(confirm_col)
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(|_| container::Style {
+                            background: Some(Background::Color(Color::from_rgb8(0x1A, 0x10, 0x12))),
+                            border: Border {
+                                color: Color::from_rgb8(0x5B, 0x21, 0x26),
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+
+            let card = container(card_col)
+                .padding([12, 14])
+                .width(Length::Fill)
+                .style(surface_box);
             list = list.push(card);
         }
 
-        scrollable(column![list, mode_bar, setup_panel].spacing(14))
-            .height(Length::Fill)
-            .into()
+        let mut page = column![list].spacing(14);
+        if let Some(panel) = ops_panel {
+            page = page.push(panel);
+        }
+        page = page.push(mode_bar);
+        if let Some(panel) = setup_panel {
+            page = page.push(panel);
+        }
+
+        scrollable(page).height(Length::Fill).into()
     }
 
     fn view_settings(&self) -> Element<'_, Message> {
@@ -3808,4 +4184,37 @@ fn percent_decode_uri_path(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn slugify_worker_name(input: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in input.trim().chars() {
+        let mapped = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'A'..='Z' => Some(ch.to_ascii_lowercase()),
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'À' | 'Á' | 'Â' | 'Ä' => Some('a'),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some('e'),
+            'î' | 'ï' | 'í' | 'ì' | 'Î' | 'Ï' => Some('i'),
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' | 'Ô' | 'Ö' => Some('o'),
+            'ù' | 'û' | 'ü' | 'ú' | 'Ù' | 'Û' | 'Ü' => Some('u'),
+            'ç' | 'Ç' => Some('c'),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            slug.push(c);
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    let slug: String = slug.chars().take(48).collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "skali".to_string()
+    } else {
+        slug
+    }
 }

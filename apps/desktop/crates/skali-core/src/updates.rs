@@ -103,6 +103,9 @@ pub fn sanitize_diagnostics(raw: &str) -> String {
             "Bearer ",
             "bearer ",
             "skl_",
+            "cfwau_",
+            "eyJ",
+            "\"jwt\": \"",
             "token=",
             "api_key=",
             "secret=",
@@ -231,11 +234,12 @@ mod tests {
 
     #[test]
     fn sanitizes_tokens_and_keys() {
-        let raw = "Authorization: Bearer super_secret_cf_token\nkey=skl_abc123456789\nurl=https://a.b/?token=xyz999&x=1";
+        let raw = "Authorization: Bearer super_secret_cf_token\nkey=skl_abc123456789\nurl=https://a.b/?token=xyz999&x=1\n\"jwt\": \"cfwau_eyJhbGciOiJFZERTQSJ9.secretpayload\"";
         let clean = sanitize_diagnostics(raw);
         assert!(!clean.contains("super_secret_cf_token"));
         assert!(!clean.contains("abc123456789"));
         assert!(!clean.contains("xyz999"));
+        assert!(!clean.contains("secretpayload"));
         assert!(clean.contains("[REDACTED]"));
     }
 }
