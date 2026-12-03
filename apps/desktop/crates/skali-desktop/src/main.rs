@@ -131,6 +131,15 @@ enum InstanceViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CfWizardStep {
+    AskAccount,
+    CreateAccount,
+    Token,
+    EnableR2,
+    Configure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RegionOption(CfRegion, Language);
 
 impl std::fmt::Display for RegionOption {
@@ -211,6 +220,7 @@ struct App {
     inst_feedback: Option<String>,
 
     // Cloudflare deploy / update / rollback state
+    cf_step: CfWizardStep,
     cf_token_input: String,
     cf_verifying: bool,
     cf_accounts: Vec<CfAccountOption>,
@@ -225,7 +235,6 @@ struct App {
     cf_region: CfRegion,
     cf_show_advanced: bool,
     cf_script_name: String,
-    cf_enable_email: bool,
     cf_local_bundle_input: String,
     cf_deploying: bool,
     cf_deploy_step: String,
@@ -239,6 +248,7 @@ struct CfDiscoveryPayload {
     accounts: Vec<CfAccount>,
     zones: Vec<CfZone>,
     subdomain: Option<String>,
+    r2_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -285,11 +295,12 @@ enum Message {
     CopyDiagnosticReport,
 
     // Cloudflare Deploy / Update / Rollback
+    CfSetStep(CfWizardStep),
     CfTokenChanged(String),
     CfVerifyToken,
     CfAccountsLoaded(Result<CfDiscoveryPayload, String>),
     CfAccountSelected(CfAccountOption),
-    CfAccountResourcesLoaded(Result<(Vec<CfZone>, Option<String>), String>),
+    CfAccountResourcesLoaded(Result<(Vec<CfZone>, Option<String>, bool), String>),
     CfSiteNameChanged(String),
     CfAdminEmailChanged(String),
     CfUseCustomDomain(bool),
@@ -298,7 +309,6 @@ enum Message {
     CfRegionSelected(RegionOption),
     CfToggleAdvanced,
     CfScriptNameChanged(String),
-    CfToggleEmailBinding(bool),
     CfLocalBundleChanged(String),
     CfStartDeploy,
     CfStartUpdate(String),
@@ -365,6 +375,11 @@ impl App {
             .unwrap_or_default();
 
         let cf_token_input = config.cloudflare_api_token.clone().unwrap_or_default();
+        let cf_step = if cf_token_input.trim().is_empty() {
+            CfWizardStep::AskAccount
+        } else {
+            CfWizardStep::Token
+        };
         let inst_mode = if config.instances.is_empty() {
             InstanceViewMode::Deploy
         } else {
@@ -406,6 +421,7 @@ impl App {
             inst_url: String::new(),
             inst_key: String::new(),
             inst_feedback: None,
+            cf_step,
             cf_token_input,
             cf_verifying: false,
             cf_accounts: Vec::new(),
@@ -420,7 +436,6 @@ impl App {
             cf_region: detect_default_region(),
             cf_show_advanced: false,
             cf_script_name: "skali".to_string(),
-            cf_enable_email: false,
             cf_local_bundle_input: String::new(),
             cf_deploying: false,
             cf_deploy_step: String::new(),
@@ -1063,6 +1078,11 @@ impl App {
             }
 
             // Cloudflare Deploy / Update / Rollback
+            Message::CfSetStep(step) => {
+                self.cf_step = step;
+                self.cf_deploy_error = None;
+                Task::none()
+            }
             Message::CfTokenChanged(v) => {
                 self.cf_token_input = v;
                 Task::none()
@@ -1086,10 +1106,15 @@ impl App {
                         let acc_id = &accounts[0].id;
                         let zones = cf.list_zones(acc_id).await.unwrap_or_default();
                         let sub = cf.get_workers_subdomain(acc_id).await.ok().flatten();
+                        let r2_enabled = cf
+                            .check_r2_enabled(acc_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
                         Ok(CfDiscoveryPayload {
                             accounts,
                             zones,
                             subdomain: sub,
+                            r2_enabled,
                         })
                     },
                     Message::CfAccountsLoaded,
@@ -1119,6 +1144,11 @@ impl App {
                         self.cf_selected_zone = self.cf_zones.first().cloned();
                         self.cf_workers_subdomain = payload.subdomain;
                         self.cf_deploy_error = None;
+                        self.cf_step = if payload.r2_enabled {
+                            CfWizardStep::Configure
+                        } else {
+                            CfWizardStep::EnableR2
+                        };
                     }
                     Err(err) => {
                         self.cf_deploy_error = Some(sanitize_diagnostics(&err));
@@ -1138,13 +1168,14 @@ impl App {
                         let cf = CloudflareApi::new(&token).map_err(|e| e.to_string())?;
                         let zones = cf.list_zones(&acc_id).await.unwrap_or_default();
                         let sub = cf.get_workers_subdomain(&acc_id).await.ok().flatten();
-                        Ok((zones, sub))
+                        let r2_enabled = cf.check_r2_enabled(&acc_id).await.unwrap_or(true);
+                        Ok((zones, sub, r2_enabled))
                     },
                     Message::CfAccountResourcesLoaded,
                 )
             }
             Message::CfAccountResourcesLoaded(res) => {
-                if let Ok((zones, sub)) = res {
+                if let Ok((zones, sub, r2_enabled)) = res {
                     self.cf_zones = zones
                         .into_iter()
                         .map(|z| CfZoneOption {
@@ -1154,6 +1185,11 @@ impl App {
                         .collect();
                     self.cf_selected_zone = self.cf_zones.first().cloned();
                     self.cf_workers_subdomain = sub;
+                    self.cf_step = if r2_enabled {
+                        CfWizardStep::Configure
+                    } else {
+                        CfWizardStep::EnableR2
+                    };
                 }
                 Task::none()
             }
@@ -1187,10 +1223,6 @@ impl App {
             }
             Message::CfScriptNameChanged(v) => {
                 self.cf_script_name = v;
-                Task::none()
-            }
-            Message::CfToggleEmailBinding(v) => {
-                self.cf_enable_email = v;
                 Task::none()
             }
             Message::CfLocalBundleChanged(v) => {
@@ -1269,7 +1301,7 @@ impl App {
                     r2_bucket_name: format!("{script_name}-media"),
                     script_name,
                     custom_domain,
-                    enable_email_binding: self.cf_enable_email,
+                    enable_email_binding: false,
                 };
                 Task::run(
                     deploy_new_stream(params, bundle_source),
@@ -1935,10 +1967,14 @@ impl App {
                     .padding([2, 6])
                     .style(footer_link_btn),
                 text("·").size(11).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
-                button(text(s.report_bug).size(11))
-                    .on_press(Message::ToggleBugReport)
-                    .padding([2, 6])
-                    .style(footer_link_btn),
+                with_tip(
+                    button(text(s.report_bug).size(11))
+                        .on_press(Message::ToggleBugReport)
+                        .padding([2, 6])
+                        .style(footer_link_btn),
+                    s.report_bug_tip,
+                    tooltip::Position::Top,
+                ),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -2525,22 +2561,30 @@ impl App {
         let lang = self.config.language;
 
         let mode_bar = row![
-            button(text(s.inst_mode_deploy).size(12))
-                .on_press(Message::SetInstanceMode(InstanceViewMode::Deploy))
-                .padding([7, 14])
-                .style(if self.inst_mode == InstanceViewMode::Deploy {
-                    primary_btn
-                } else {
-                    secondary_btn
-                }),
-            button(text(s.inst_mode_connect).size(12))
-                .on_press(Message::SetInstanceMode(InstanceViewMode::Connect))
-                .padding([7, 14])
-                .style(if self.inst_mode == InstanceViewMode::Connect {
-                    primary_btn
-                } else {
-                    secondary_btn
-                }),
+            with_tip(
+                button(text(s.inst_mode_deploy).size(12))
+                    .on_press(Message::SetInstanceMode(InstanceViewMode::Deploy))
+                    .padding([7, 14])
+                    .style(if self.inst_mode == InstanceViewMode::Deploy {
+                        primary_btn
+                    } else {
+                        secondary_btn
+                    }),
+                s.inst_mode_deploy_tip,
+                tooltip::Position::Bottom,
+            ),
+            with_tip(
+                button(text(s.inst_mode_connect).size(12))
+                    .on_press(Message::SetInstanceMode(InstanceViewMode::Connect))
+                    .padding([7, 14])
+                    .style(if self.inst_mode == InstanceViewMode::Connect {
+                        primary_btn
+                    } else {
+                        secondary_btn
+                    }),
+                s.inst_mode_connect_tip,
+                tooltip::Position::Bottom,
+            ),
             Space::new().width(Length::Fill),
             text(self.inst_feedback.as_deref().unwrap_or(""))
                 .size(11)
@@ -2584,289 +2628,392 @@ impl App {
             .into(),
 
             InstanceViewMode::Deploy => {
-                let mut cf_col = column![
-                    text(s.cf_step1_title)
-                        .size(13)
-                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                    text(s.cf_no_account_hint)
-                        .size(11)
-                        .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
-                    row![
-                        button(text(s.cf_create_account).size(11))
-                            .on_press(Message::OpenUrl(
-                                "https://dash.cloudflare.com/sign-up".to_string()
-                            ))
-                            .padding([5, 10])
-                            .style(secondary_btn),
-                        button(text(s.cf_open_r2).size(11))
-                            .on_press(Message::OpenUrl(
-                                "https://dash.cloudflare.com/?to=/:account/r2/overview".to_string()
-                            ))
-                            .padding([5, 10])
-                            .style(secondary_btn),
-                        button(text(s.cf_create_token).size(11))
-                            .on_press(Message::OpenUrl(
-                                "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Skali"
-                                    .to_string()
-                            ))
-                            .padding([5, 10])
-                            .style(primary_btn),
-                    ]
-                    .spacing(8),
-                    text(s.cf_token_permissions_hint)
-                        .size(11)
-                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
-                    row![
-                        text_input(s.cf_token_placeholder, &self.cf_token_input)
-                            .on_input(Message::CfTokenChanged)
-                            .secure(true)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(clean_input),
-                        button(
-                            text(if self.cf_verifying {
-                                "…"
-                            } else {
-                                s.cf_verify_btn
-                            })
-                            .size(12)
-                        )
-                        .on_press_maybe((!self.cf_verifying).then_some(Message::CfVerifyToken))
-                        .padding([8, 14])
-                        .style(if self.cf_selected_account.is_none() {
-                            primary_btn
-                        } else {
-                            secondary_btn
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(9);
+                let mut cf_col = column![].spacing(10);
 
-                if self.cf_selected_account.is_some() {
-                    cf_col = cf_col.push(rule::horizontal(1)).push(
-                        text(s.cf_step2_title)
-                            .size(13)
-                            .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                    );
-
-                    if self.cf_accounts.len() > 1 {
-                        cf_col = cf_col.push(
-                            pick_list(
-                                self.cf_accounts.clone(),
-                                self.cf_selected_account.clone(),
-                                Message::CfAccountSelected,
+                match self.cf_step {
+                    CfWizardStep::AskAccount => {
+                        cf_col = cf_col
+                            .push(
+                                text(s.cf_have_account_q)
+                                    .size(14)
+                                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                             )
-                            .text_size(12)
-                            .padding([7, 10]),
-                        );
+                            .push(
+                                text(s.cf_no_account_hint)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                            )
+                            .push(
+                                row![
+                                    button(text(s.cf_have_account_yes).size(12))
+                                        .on_press(Message::CfSetStep(CfWizardStep::Token))
+                                        .padding([8, 16])
+                                        .style(primary_btn),
+                                    button(text(s.cf_have_account_no).size(12))
+                                        .on_press(Message::CfSetStep(CfWizardStep::CreateAccount))
+                                        .padding([8, 16])
+                                        .style(secondary_btn),
+                                ]
+                                .spacing(10),
+                            );
                     }
-
-                    cf_col = cf_col.push(
-                        row![
-                            text_input(s.cf_site_name, &self.cf_site_name)
-                                .on_input(Message::CfSiteNameChanged)
-                                .size(12)
-                                .padding([8, 10])
-                                .style(clean_input),
-                            text_input(s.cf_admin_email, &self.cf_admin_email)
-                                .on_input(Message::CfAdminEmailChanged)
-                                .size(12)
-                                .padding([8, 10])
-                                .style(clean_input),
-                        ]
-                        .spacing(8),
-                    );
-
-                    let preview_url = if self.cf_use_custom_domain {
-                        if let Some(z) = &self.cf_selected_zone {
-                            let p = self.cf_subdomain_prefix.trim().trim_matches('.');
-                            if p.is_empty() {
-                                format!("https://{}", z.name)
-                            } else {
-                                format!("https://{p}.{}", z.name)
-                            }
+                    CfWizardStep::CreateAccount => {
+                        cf_col = cf_col
+                            .push(
+                                text(s.cf_step_account_title)
+                                    .size(14)
+                                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                            )
+                            .push(
+                                text(s.cf_no_account_hint)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                            )
+                            .push(
+                                row![
+                                    button(text(s.cf_create_account).size(12))
+                                        .on_press(Message::OpenUrl(
+                                            "https://dash.cloudflare.com/sign-up".to_string()
+                                        ))
+                                        .padding([8, 16])
+                                        .style(primary_btn),
+                                    button(text(s.cf_step_account_done).size(12))
+                                        .on_press(Message::CfSetStep(CfWizardStep::Token))
+                                        .padding([8, 16])
+                                        .style(secondary_btn),
+                                ]
+                                .spacing(10),
+                            );
+                    }
+                    CfWizardStep::Token => {
+                        cf_col = cf_col
+                            .push(
+                                row![
+                                    text(s.cf_step1_title)
+                                        .size(14)
+                                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                    Space::new().width(Length::Fill),
+                                    button(text(s.cf_have_account_no).size(11))
+                                        .on_press(Message::CfSetStep(CfWizardStep::CreateAccount))
+                                        .padding([3, 8])
+                                        .style(footer_link_btn),
+                                ]
+                                .align_y(Alignment::Center),
+                            )
+                            .push(
+                                button(text(s.cf_create_token).size(12))
+                                    .on_press(Message::OpenUrl(
+                                        "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Skali"
+                                            .to_string()
+                                    ))
+                                    .padding([8, 14])
+                                    .style(primary_btn),
+                            )
+                            .push(
+                                text(s.cf_token_permissions_hint)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                            )
+                            .push(
+                                row![
+                                    text_input(s.cf_token_placeholder, &self.cf_token_input)
+                                        .on_input(Message::CfTokenChanged)
+                                        .secure(true)
+                                        .size(12)
+                                        .padding([8, 10])
+                                        .style(clean_input),
+                                    button(
+                                        text(if self.cf_verifying {
+                                            "…"
+                                        } else {
+                                            s.cf_verify_btn
+                                        })
+                                        .size(12)
+                                    )
+                                    .on_press_maybe(
+                                        (!self.cf_verifying
+                                            && !self.cf_token_input.trim().is_empty())
+                                        .then_some(Message::CfVerifyToken),
+                                    )
+                                    .padding([8, 16])
+                                    .style(primary_btn),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            );
+                    }
+                    CfWizardStep::EnableR2 => {
+                        let r2_url = if let Some(acc) = &self.cf_selected_account {
+                            format!("https://dash.cloudflare.com/{}/r2/overview", acc.id)
                         } else {
-                            "https://…".to_string()
-                        }
-                    } else if let Some(sub) = &self.cf_workers_subdomain {
-                        let script = if self.cf_script_name.trim().is_empty() {
-                            "skali"
-                        } else {
-                            self.cf_script_name.trim()
+                            "https://dash.cloudflare.com/?to=/:account/r2/overview".to_string()
                         };
-                        format!("https://{script}.{sub}.workers.dev")
-                    } else {
-                        "https://<script>.<subdomain>.workers.dev".to_string()
-                    };
+                        cf_col = cf_col
+                            .push(
+                                text(s.cf_step_r2_title)
+                                    .size(14)
+                                    .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                            )
+                            .push(
+                                text(s.cf_step_r2_hint)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                            )
+                            .push(
+                                row![
+                                    button(text(s.cf_open_r2).size(12))
+                                        .on_press(Message::OpenUrl(r2_url))
+                                        .padding([8, 14])
+                                        .style(primary_btn),
+                                    button(
+                                        text(if self.cf_verifying {
+                                            "…"
+                                        } else {
+                                            s.cf_step_r2_recheck
+                                        })
+                                        .size(12)
+                                    )
+                                    .on_press_maybe(
+                                        (!self.cf_verifying).then_some(Message::CfVerifyToken),
+                                    )
+                                    .padding([8, 14])
+                                    .style(secondary_btn),
+                                ]
+                                .spacing(10),
+                            );
+                    }
+                    CfWizardStep::Configure => {
+                        cf_col = cf_col.push(
+                            row![
+                                text(s.cf_step2_title)
+                                    .size(14)
+                                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                Space::new().width(Length::Fill),
+                                button(text(s.cf_change_token).size(11))
+                                    .on_press(Message::CfSetStep(CfWizardStep::Token))
+                                    .padding([3, 8])
+                                    .style(footer_link_btn),
+                            ]
+                            .align_y(Alignment::Center),
+                        );
 
-                    let mut domain_row = row![
-                        text(s.cf_domain_mode)
-                            .size(11)
-                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                        button(text(s.cf_domain_free).size(11))
-                            .on_press(Message::CfUseCustomDomain(false))
-                            .padding([5, 10])
-                            .style(if !self.cf_use_custom_domain {
-                                primary_btn
+                        if self.cf_accounts.len() > 1 {
+                            cf_col = cf_col.push(
+                                pick_list(
+                                    self.cf_accounts.clone(),
+                                    self.cf_selected_account.clone(),
+                                    Message::CfAccountSelected,
+                                )
+                                .text_size(12)
+                                .padding([7, 10]),
+                            );
+                        }
+
+                        cf_col = cf_col.push(
+                            row![
+                                text_input(s.cf_site_name, &self.cf_site_name)
+                                    .on_input(Message::CfSiteNameChanged)
+                                    .size(12)
+                                    .padding([8, 10])
+                                    .style(clean_input),
+                                text_input(s.cf_admin_email, &self.cf_admin_email)
+                                    .on_input(Message::CfAdminEmailChanged)
+                                    .size(12)
+                                    .padding([8, 10])
+                                    .style(clean_input),
+                            ]
+                            .spacing(8),
+                        );
+
+                        let preview_url = if self.cf_use_custom_domain {
+                            if let Some(z) = &self.cf_selected_zone {
+                                let p = self.cf_subdomain_prefix.trim().trim_matches('.');
+                                if p.is_empty() {
+                                    format!("https://{}", z.name)
+                                } else {
+                                    format!("https://{p}.{}", z.name)
+                                }
                             } else {
-                                secondary_btn
-                            }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
+                                "https://…".to_string()
+                            }
+                        } else if let Some(sub) = &self.cf_workers_subdomain {
+                            let script = if self.cf_script_name.trim().is_empty() {
+                                "skali"
+                            } else {
+                                self.cf_script_name.trim()
+                            };
+                            format!("https://{script}.{sub}.workers.dev")
+                        } else {
+                            "https://<script>.<subdomain>.workers.dev".to_string()
+                        };
 
-                    if !self.cf_zones.is_empty() {
-                        domain_row = domain_row.push(
-                            button(text(s.cf_domain_custom).size(11))
-                                .on_press(Message::CfUseCustomDomain(true))
+                        let mut domain_row = row![
+                            text(s.cf_domain_mode)
+                                .size(11)
+                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                            button(text(s.cf_domain_free).size(11))
+                                .on_press(Message::CfUseCustomDomain(false))
                                 .padding([5, 10])
-                                .style(if self.cf_use_custom_domain {
+                                .style(if !self.cf_use_custom_domain {
                                     primary_btn
                                 } else {
                                     secondary_btn
                                 }),
-                        );
-                    }
-                    domain_row = domain_row.push(
-                        text(preview_url)
-                            .size(11)
-                            .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
-                    );
-                    cf_col = cf_col.push(domain_row);
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
 
-                    if self.cf_use_custom_domain && !self.cf_zones.is_empty() {
-                        cf_col = cf_col.push(
-                            row![
-                                text_input(s.cf_subdomain_placeholder, &self.cf_subdomain_prefix)
+                        if !self.cf_zones.is_empty() {
+                            domain_row = domain_row.push(
+                                button(text(s.cf_domain_custom).size(11))
+                                    .on_press(Message::CfUseCustomDomain(true))
+                                    .padding([5, 10])
+                                    .style(if self.cf_use_custom_domain {
+                                        primary_btn
+                                    } else {
+                                        secondary_btn
+                                    }),
+                            );
+                        }
+                        domain_row = domain_row.push(
+                            text(preview_url)
+                                .size(11)
+                                .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
+                        );
+                        cf_col = cf_col.push(domain_row);
+
+                        if self.cf_use_custom_domain && !self.cf_zones.is_empty() {
+                            cf_col = cf_col.push(
+                                row![
+                                    text_input(
+                                        s.cf_subdomain_placeholder,
+                                        &self.cf_subdomain_prefix
+                                    )
                                     .on_input(Message::CfSubdomainPrefixChanged)
                                     .size(12)
                                     .padding([7, 10])
                                     .width(Length::Fixed(180.0))
                                     .style(clean_input),
-                                text(".").size(14).color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                    text(".").size(14).color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                    pick_list(
+                                        self.cf_zones.clone(),
+                                        self.cf_selected_zone.clone(),
+                                        Message::CfZoneSelected,
+                                    )
+                                    .text_size(12)
+                                    .padding([7, 10]),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            );
+                        }
+
+                        let regions: Vec<RegionOption> = CfRegion::ALL
+                            .iter()
+                            .map(|&r| RegionOption(r, lang))
+                            .collect();
+                        cf_col = cf_col.push(
+                            row![
+                                text(s.cf_region_label)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                 pick_list(
-                                    self.cf_zones.clone(),
-                                    self.cf_selected_zone.clone(),
-                                    Message::CfZoneSelected,
+                                    regions,
+                                    Some(RegionOption(self.cf_region, lang)),
+                                    Message::CfRegionSelected,
                                 )
                                 .text_size(12)
-                                .padding([7, 10]),
+                                .padding([6, 10]),
+                                text(s.cf_region_hint)
+                                    .size(10)
+                                    .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
                             ]
-                            .spacing(6)
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        );
+
+                        // Collapsible Advanced options (Simplicity first!)
+                        cf_col = cf_col.push(
+                            button(
+                                text(if self.cf_show_advanced {
+                                    s.cf_advanced_hide
+                                } else {
+                                    s.cf_advanced_show
+                                })
+                                .size(11),
+                            )
+                            .on_press(Message::CfToggleAdvanced)
+                            .padding([4, 8])
+                            .style(secondary_btn),
+                        );
+
+                        if self.cf_show_advanced {
+                            cf_col = cf_col.push(
+                                container(
+                                    column![
+                                        row![
+                                            text(s.cf_script_name)
+                                                .size(11)
+                                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                            text_input("skali", &self.cf_script_name)
+                                                .on_input(Message::CfScriptNameChanged)
+                                                .size(12)
+                                                .padding([6, 10])
+                                                .width(Length::Fixed(200.0))
+                                                .style(clean_input),
+                                        ]
+                                        .spacing(8)
+                                        .align_y(Alignment::Center),
+                                        text(s.cf_local_bundle_label)
+                                            .size(11)
+                                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                        text_input(
+                                            "/path/to/skali-web-v1.0.0.zip",
+                                            &self.cf_local_bundle_input
+                                        )
+                                        .on_input(Message::CfLocalBundleChanged)
+                                        .size(11)
+                                        .padding([6, 10])
+                                        .style(clean_input),
+                                    ]
+                                    .spacing(8),
+                                )
+                                .padding(12)
+                                .width(Length::Fill)
+                                .style(|_| container::Style {
+                                    background: Some(Background::Color(Color::from_rgb8(
+                                        0x0E, 0x10, 0x15,
+                                    ))),
+                                    border: Border {
+                                        color: Color::from_rgb8(0x23, 0x27, 0x33),
+                                        width: 1.0,
+                                        radius: 6.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+
+                        cf_col = cf_col.push(
+                            row![
+                                button(
+                                    text(if self.cf_deploying {
+                                        s.cf_deploying
+                                    } else {
+                                        s.cf_deploy_btn
+                                    })
+                                    .size(12)
+                                )
+                                .on_press_maybe(
+                                    (!self.cf_deploying).then_some(Message::CfStartDeploy)
+                                )
+                                .padding([8, 16])
+                                .style(primary_btn),
+                            ]
+                            .spacing(10)
                             .align_y(Alignment::Center),
                         );
                     }
-
-                    let regions: Vec<RegionOption> = CfRegion::ALL
-                        .iter()
-                        .map(|&r| RegionOption(r, lang))
-                        .collect();
-                    cf_col = cf_col.push(
-                        row![
-                            text(s.cf_region_label)
-                                .size(11)
-                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                            pick_list(
-                                regions,
-                                Some(RegionOption(self.cf_region, lang)),
-                                Message::CfRegionSelected,
-                            )
-                            .text_size(12)
-                            .padding([6, 10]),
-                            text(s.cf_region_hint)
-                                .size(10)
-                                .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    );
-
-                    // Collapsible Advanced options (Simplicity first!)
-                    cf_col = cf_col.push(
-                        button(
-                            text(if self.cf_show_advanced {
-                                s.cf_advanced_hide
-                            } else {
-                                s.cf_advanced_show
-                            })
-                            .size(11),
-                        )
-                        .on_press(Message::CfToggleAdvanced)
-                        .padding([4, 8])
-                        .style(secondary_btn),
-                    );
-
-                    if self.cf_show_advanced {
-                        cf_col = cf_col.push(
-                            container(
-                                column![
-                                    row![
-                                        text(s.cf_script_name)
-                                            .size(11)
-                                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                                        text_input("skali", &self.cf_script_name)
-                                            .on_input(Message::CfScriptNameChanged)
-                                            .size(12)
-                                            .padding([6, 10])
-                                            .width(Length::Fixed(200.0))
-                                            .style(clean_input),
-                                    ]
-                                    .spacing(8)
-                                    .align_y(Alignment::Center),
-                                    checkbox(self.cf_enable_email)
-                                        .label(s.cf_enable_email)
-                                        .on_toggle(Message::CfToggleEmailBinding)
-                                        .size(15)
-                                        .text_size(11),
-                                    text(s.cf_local_bundle_label)
-                                        .size(11)
-                                        .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                                    text_input(
-                                        "/path/to/skali-web-v1.0.0.zip",
-                                        &self.cf_local_bundle_input
-                                    )
-                                    .on_input(Message::CfLocalBundleChanged)
-                                    .size(11)
-                                    .padding([6, 10])
-                                    .style(clean_input),
-                                ]
-                                .spacing(8),
-                            )
-                            .padding(12)
-                            .width(Length::Fill)
-                            .style(|_| container::Style {
-                                background: Some(Background::Color(Color::from_rgb8(
-                                    0x0E, 0x10, 0x15,
-                                ))),
-                                border: Border {
-                                    color: Color::from_rgb8(0x23, 0x27, 0x33),
-                                    width: 1.0,
-                                    radius: 6.0.into(),
-                                },
-                                ..Default::default()
-                            }),
-                        );
-                    }
-
-                    cf_col = cf_col.push(
-                        row![
-                            button(
-                                text(if self.cf_deploying {
-                                    s.cf_deploying
-                                } else {
-                                    s.cf_deploy_btn
-                                })
-                                .size(12)
-                            )
-                            .on_press_maybe((!self.cf_deploying).then_some(Message::CfStartDeploy))
-                            .padding([8, 16])
-                            .style(primary_btn),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    );
                 }
 
                 if self.cf_deploying
@@ -2993,33 +3140,43 @@ impl App {
             }
 
             let mut actions = row![
-                button(text(s.open_admin).size(11))
-                    .on_press(Message::OpenAdminMagicLogin(inst.name.clone()))
-                    .padding([5, 10])
-                    .style(secondary_btn),
-                button(text(s.test_conn).size(11))
-                    .on_press(Message::TestInstance(inst.name.clone()))
-                    .padding([5, 10])
-                    .style(secondary_btn),
+                with_tip(
+                    button(text(s.open_admin).size(11))
+                        .on_press(Message::OpenAdminMagicLogin(inst.name.clone()))
+                        .padding([5, 10])
+                        .style(secondary_btn),
+                    s.open_admin_tip,
+                    tooltip::Position::Bottom,
+                ),
+                with_tip(
+                    button(text(s.test_conn).size(11))
+                        .on_press(Message::TestInstance(inst.name.clone()))
+                        .padding([5, 10])
+                        .style(secondary_btn),
+                    s.test_conn_tip,
+                    tooltip::Position::Bottom,
+                ),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
 
             if let Some(cf_meta) = &inst.cloudflare {
-                actions = actions.push(
+                actions = actions.push(with_tip(
                     button(text(s.update_site_btn).size(11))
                         .on_press_maybe(
                             (!self.cf_deploying).then(|| Message::CfStartUpdate(inst.name.clone())),
                         )
                         .padding([5, 10])
                         .style(secondary_btn),
-                );
+                    s.update_site_tip,
+                    tooltip::Position::Bottom,
+                ));
                 if cf_meta.previous_cf_version_id.is_some() {
                     let rb_label = match &cf_meta.previous_web_version {
                         Some(v) => format!("{} (v{v})", s.rollback_btn),
                         None => s.rollback_btn.to_string(),
                     };
-                    actions = actions.push(
+                    actions = actions.push(with_tip(
                         button(text(rb_label).size(11))
                             .on_press_maybe(
                                 (!self.cf_deploying)
@@ -3027,25 +3184,31 @@ impl App {
                             )
                             .padding([5, 10])
                             .style(secondary_btn),
-                    );
+                        s.rollback_tip,
+                        tooltip::Position::Bottom,
+                    ));
                 }
             }
 
             if !is_active {
-                actions = actions.push(
+                actions = actions.push(with_tip(
                     button(text(s.set_active).size(11))
                         .on_press(Message::ActivateInstance(inst.name.clone()))
                         .padding([5, 10])
                         .style(secondary_btn),
-                );
+                    s.set_active_tip,
+                    tooltip::Position::Bottom,
+                ));
             }
 
-            actions = actions.push(
+            actions = actions.push(with_tip(
                 button(text(s.remove).size(11))
                     .on_press(Message::RemoveInstance(inst.name.clone()))
                     .padding([5, 10])
                     .style(danger_btn),
-            );
+                s.remove_inst_tip,
+                tooltip::Position::Bottom,
+            ));
 
             let card = container(
                 row![
@@ -3544,6 +3707,23 @@ fn tooltip_box(_theme: &Theme) -> container::Style {
         },
         ..Default::default()
     }
+}
+
+fn with_tip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: &'a str,
+    position: tooltip::Position,
+) -> Element<'a, Message> {
+    tooltip(
+        content,
+        container(text(tip).size(11).color(Color::from_rgb8(0xEC, 0xEE, 0xF2)))
+            .padding([6, 10])
+            .max_width(300)
+            .style(tooltip_box),
+        position,
+    )
+    .gap(6)
+    .into()
 }
 
 fn footer_link_btn(_theme: &Theme, status: button::Status) -> button::Style {

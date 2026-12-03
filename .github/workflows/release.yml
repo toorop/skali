@@ -126,10 +126,11 @@ jobs:
             choco install nsis -y --no-progress
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
+          $root = (Get-Location).Path
           & $makensis `
             "/DVERSION=$ver" `
-            "/DSTAGE_DIR=stage-win" `
-            "/DOUT_FILE=dist-release\Skali-Setup-v$ver-x86_64.exe" `
+            "/DSTAGE_DIR=$root\stage-win" `
+            "/DOUT_FILE=$root\dist-release\Skali-Setup-v$ver-x86_64.exe" `
             packaging\windows\skali.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4

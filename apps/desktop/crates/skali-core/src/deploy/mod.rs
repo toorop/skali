@@ -602,6 +602,26 @@ impl CloudflareApi {
         Ok(raw_key)
     }
 
+    /// Checks whether Cloudflare R2 has already been activated on this account.
+    pub async fn check_r2_enabled(&self, account_id: &str) -> Result<bool> {
+        let resp = self
+            .http
+            .get(format!("{CF_API_BASE}/accounts/{account_id}/r2/buckets"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Could not check R2 status")?;
+        if resp.status().is_success() {
+            return Ok(true);
+        }
+        let text = resp.text().await.unwrap_or_default();
+        if text.contains("10042") || text.to_ascii_lowercase().contains("enable r2") {
+            return Ok(false);
+        }
+        // If another non-10042 error occurred (e.g. token missing R2 permission), report it clearly
+        bail!("Could not verify R2 access: {text}");
+    }
+
     pub async fn ensure_r2_bucket(
         &self,
         account_id: &str,
@@ -1216,6 +1236,7 @@ pub async fn deploy_new_instance(
         ),
     });
     let hmac_secret = random_hex(64);
+    let mut email_binding_enabled = params.enable_email_binding || params.custom_domain.is_some();
     let metadata = build_worker_metadata(WorkerMetadataParams {
         bundle: &bundle,
         d1_db_id: &d1_id,
@@ -1224,18 +1245,47 @@ pub async fn deploy_new_instance(
         site_name: &params.site_name,
         admin_email: &params.admin_email,
         email_from: &email_from,
-        enable_email_binding: params.enable_email_binding,
+        enable_email_binding: email_binding_enabled,
         assets_jwt: &assets_jwt,
         initial_hmac_secret: Some(&hmac_secret),
     });
-    let cf_version_id = cf
+    let cf_version_id = match cf
         .deploy_worker(
             &params.account_id,
             &params.script_name,
             &bundle.worker_js,
             &metadata,
         )
-        .await?;
+        .await
+    {
+        Ok(vid) => vid,
+        Err(first_err) if email_binding_enabled => {
+            on_event(DeployEvent::Log(format!(
+                "Email Sending binding unavailable on this Cloudflare account ({first_err}); retrying without EMAIL binding (use 'Open admin' & copiable invite links)."
+            )));
+            email_binding_enabled = false;
+            let fallback_meta = build_worker_metadata(WorkerMetadataParams {
+                bundle: &bundle,
+                d1_db_id: &d1_id,
+                r2_bucket_name: &params.r2_bucket_name,
+                app_url: &app_url,
+                site_name: &params.site_name,
+                admin_email: &params.admin_email,
+                email_from: &email_from,
+                enable_email_binding: false,
+                assets_jwt: &assets_jwt,
+                initial_hmac_secret: Some(&hmac_secret),
+            });
+            cf.deploy_worker(
+                &params.account_id,
+                &params.script_name,
+                &bundle.worker_js,
+                &fallback_meta,
+            )
+            .await?
+        }
+        Err(err) => return Err(err),
+    };
 
     on_event(DeployEvent::Step {
         step: 7,
@@ -1264,7 +1314,7 @@ pub async fn deploy_new_instance(
             custom_domain: params.custom_domain.map(|(h, _)| h),
             admin_email: params.admin_email,
             site_name: params.site_name,
-            enable_email_binding: params.enable_email_binding,
+            enable_email_binding: email_binding_enabled,
             deployed_web_version: Some(bundle.version.clone()),
             previous_web_version: None,
             current_cf_version_id: cf_version_id,
