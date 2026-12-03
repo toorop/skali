@@ -1,0 +1,28 @@
+# Maintainer: Stéphane Depierrepont (https://github.com/toorop/skali)
+pkgname=skali-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Sovereign self-hosted video publisher for Cloudflare (GUI + CLI)"
+arch=('x86_64')
+url="https://skali.dppst.com"
+license=('MIT')
+depends=('gtk3' 'libxkbcommon' 'wayland' 'libx11')
+optdepends=(
+  'ffmpeg: local adaptive HLS video encoding (can also be downloaded inside Skali)'
+  'yt-dlp: selective YouTube import (can also be downloaded inside Skali)'
+  'wl-clipboard: Ctrl+V video paste on Wayland'
+)
+provides=('skali')
+conflicts=('skali')
+source=("https://github.com/toorop/skali/releases/download/v${pkgver}/skali-v${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('@TAR_SHA256@')
+
+package() {
+  cd "${srcdir}/skali-v${pkgver}-linux-x86_64"
+  install -Dm755 skali-desktop "${pkgdir}/usr/bin/skali-desktop"
+  install -Dm755 skali "${pkgdir}/usr/bin/skali"
+  install -Dm644 skali.desktop "${pkgdir}/usr/share/applications/skali.desktop"
+  install -Dm644 skali.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/skali.png"
+  install -Dm644 skali.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/skali.svg"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to dry-run build (e.g. 1.0.0 — does not publish a GitHub Release)'
+        required: false
+        default: '0.1.0-dryrun'
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  web-bundle:
+    name: Web bundle (Cloudflare Worker + SPA)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Sync version & build Web bundle
+        run: |
+          ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
+          npm --prefix apps/web ci
+          npm --prefix apps/web run typecheck
+          npm --prefix apps/web test
+          ./scripts/build-web-bundle.sh "${{ needs.meta.outputs.version }}" dist-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-bundle
+          path: dist-release/skali-web-v*.zip
+
+  linux:
+    name: Linux (AppImage, .deb, .tar.gz, PKGBUILD)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies & appimagetool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev dpkg-dev file
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Build & package Linux artifacts
+        run: |
+          ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
+          cargo build --manifest-path apps/desktop/Cargo.toml --release --workspace
+          ./packaging/linux/build-packages.sh "${{ needs.meta.outputs.version }}" apps/desktop/target/release dist-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist-release/skali-v*-linux-x86_64.tar.gz
+            dist-release/skali_*_amd64.deb
+            dist-release/Skali-v*-x86_64.AppImage
+            dist-release/PKGBUILD
+
+  windows:
+    name: Windows (NSIS Setup .exe + portable .zip)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Sync version & build Windows binaries
+        shell: bash
+        run: |
+          ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
+          cargo build --manifest-path apps/desktop/Cargo.toml --release --workspace
+      - name: Package Windows NSIS installer & portable zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.meta.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path stage-win, dist-release | Out-Null
+          Copy-Item apps/desktop/target/release/skali-desktop.exe stage-win/Skali.exe
+          Copy-Item apps/desktop/target/release/skali.exe stage-win/skali-cli.exe
+          Copy-Item assets/logo/skali-icon.ico stage-win/skali.ico
+          Copy-Item LICENSE stage-win/LICENSE
+
+          Compress-Archive -Path stage-win/* -DestinationPath "dist-release/skali-v$ver-windows-x86_64.zip" -Force
+
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          & $makensis `
+            "/DVERSION=$ver" `
+            "/DSTAGE_DIR=stage-win" `
+            "/DOUT_FILE=dist-release\Skali-Setup-v$ver-x86_64.exe" `
+            packaging\windows\skali.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            dist-release/Skali-Setup-v*-x86_64.exe
+            dist-release/skali-v*-windows-x86_64.zip
+
+  macos:
+    name: macOS (${{ matrix.arch }} .dmg)
+    needs: meta
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          key: macos-${{ matrix.arch }}
+      - name: Build & package macOS DMG
+        run: |
+          ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
+          cargo build --manifest-path apps/desktop/Cargo.toml --release --workspace --target "${{ matrix.target }}"
+          ./packaging/macos/build-dmg.sh \
+            "${{ needs.meta.outputs.version }}" \
+            "${{ matrix.arch }}" \
+            "apps/desktop/target/${{ matrix.target }}/release" \
+            dist-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist-release/Skali-v*-macos-*.dmg
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, web-bundle, linux, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-staging
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          VER="${{ needs.meta.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-staging/* --clobber
+          else
+            gh release create "$TAG" release-staging/* \
+              --title "Skali v${VER}" \
+              --generate-notes
+          fi

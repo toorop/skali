@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Skali
+GenericName=Video Publisher
+Comment=Sovereign self-hosted video publisher for Cloudflare
+Exec=skali-desktop %F
+Icon=skali
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Network;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;
+StartupNotify=true
+StartupWMClass=skali-desktop
