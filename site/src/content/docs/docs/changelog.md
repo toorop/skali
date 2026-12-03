@@ -1,0 +1,25 @@
+---
+title: Changelog
+description: Release history of Skali.
+---
+
+## v0.9.0 Public Beta (December 2026)
+
+First public beta release of Skali, open for real-world testing and community feedback ahead of v1.0.0.
+
+### Highlights
+
+- **1-click Cloudflare deploy, update, rollback &amp; teardown (100% pure Rust)**:
+  - Guided onboarding with pre-filled Cloudflare API Token link, automatic R2 detection, timezone-based region pre-selection, automatic admin + API key linking, and 1-click magic login into `/admin`.
+  - SHA-256 verified web bundle updates (`skali-web-vX.Y.Z.zip`), expand-only D1 migrations, 1-click Workers Deployment rollback, and double-confirmed complete Cloudflare teardown.
+- **Cinema-first Web platform (`apps/web`)**:
+  - Single Cloudflare Worker + Static Assets + D1 (SQLite FTS5) + private R2 bucket with stateless HMAC-SHA256 streaming tokens and shared Edge Cache on public videos.
+  - Adaptive HLS fMP4 (CMAF), silent HLS hover previews, WebVTT timeline scrubbing sprites, chapters, playback resume, AirPlay, Chromecast, installable mobile PWA, and clean `<iframe>` embeds.
+  - 4 visibility modes (`draft`, `private`, `restricted`, `public`), Groups, passwordless Magic Links, and revocable secret share links with optional expiration.
+  - Privacy by design: zero cookie banners, anonymous daily HMAC view counter (zero stored IP addresses), built-in `/privacy` page, and optional `/legal` editor.
+  - Bilingual **English / French** UI with dark cinema theme by default (plus light toggle).
+- **Native Rust Desktop &amp; CLI publisher (`apps/desktop`)**:
+  - Local encoding on GPU (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`) or CPU (`libx264`), with `Archive / 4K HQ`, `Auto / 4K`, `1080p max`, and `Eco` presets.
+  - Direct-to-R2 resumable parallel uploader, batch queue, 1-click FFmpeg and `yt-dlp` setup, YouTube import, Wayland `Ctrl+V` file paste, and redacted bug reports.
+- **Multi-OS GitHub Releases**:
+  - Windows (user-level NSIS `.exe` installer + portable `.zip`), macOS (`arm64` + `x86_64` `.dmg`), Linux (`AppImage`, `.deb`, `.tar.gz` + `install.sh`, Arch `PKGBUILD`), `skali-web-v1.0.0.zip`, and `SHA256SUMS.txt`.

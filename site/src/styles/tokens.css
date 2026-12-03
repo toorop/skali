@@ -1,0 +1,19 @@
+/* Skali's palette: deep cinema darks with warm hearth amber accents.
+   Contrast on --s-bg (#111318): ink 16.9:1, ink-2 11.2:1, muted 6.4:1, amber-hi 11.2:1. */
+:root {
+	--s-bg: #111318;
+	--s-board: #0b0c0f;
+	--s-panel: #171a21;
+	--s-panel-hi: #1d212b;
+	--s-field: #0e1015;
+	--s-line: #262b38;
+	--s-line-hi: #384054;
+	--s-ink: #f3f4f6;
+	--s-ink-2: #c5ccd6;
+	--s-muted: #949eae;
+	--s-amber: #f59e0b;
+	--s-amber-hi: #fbbf24;
+	--s-amber-dim: rgba(245, 158, 11, 0.14);
+	--s-sans: 'Hanken Grotesk Variable', system-ui, -apple-system, sans-serif;
+	--s-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}

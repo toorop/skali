@@ -1,0 +1,40 @@
+---
+// Single dark/light toggle button for the docs header.
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<s-theme-toggle>
+	<button type="button" aria-label="Switch to light theme">
+		<Icon name="sun" class="to-light" />
+		<Icon name="moon" class="to-dark" />
+	</button>
+</s-theme-toggle>
+
+<style>
+	button { display: inline-flex; padding: 0.5em; margin: -0.5em; border: 0; background: none; color: var(--sl-color-gray-2); cursor: pointer; }
+	button:hover { color: var(--sl-color-white); }
+	:global([data-theme='dark']) .to-dark, :global([data-theme='light']) .to-light { display: none; }
+</style>
+
+<script>
+	class SkaliThemeToggle extends HTMLElement {
+		connectedCallback() {
+			const button = this.querySelector('button')!;
+			const label = () =>
+				button.setAttribute(
+					'aria-label',
+					document.documentElement.dataset.theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme',
+				);
+			label();
+			button.addEventListener('click', () => {
+				const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+				document.documentElement.dataset.theme = next;
+				try {
+					localStorage.setItem('starlight-theme', next);
+				} catch {}
+				label();
+			});
+		}
+	}
+	customElements.define('s-theme-toggle', SkaliThemeToggle);
+</script>

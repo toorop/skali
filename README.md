@@ -1,34 +1,81 @@
-# Skali
+<p align="center">
+  <a href="https://skali.dppst.com">
+    <img src="./assets/logo/skali-icon.svg" alt="Skali logo" width="96" height="96" />
+  </a>
+</p>
 
-> [!WARNING]
-> **Work in Progress (WIP)** — Skali is under active development and not yet ready for production use. APIs, database schema, encoding presets, and UI are still evolving.
+<h1 align="center">Skali</h1>
 
-**Sovereign, open-source (MIT) personal, family & creator video hosting platform — 100% deployable on Cloudflare, with a pure Rust desktop & CLI publisher.**
+<p align="center">
+  <strong>Sovereign, open-source (MIT) YouTube &amp; Vimeo alternative on your own Cloudflare account. One-click deploy, local GPU HLS encoding, zero egress fees, zero cookie banner.</strong>
+</p>
 
-> *Old Norse `skáli`: the great hall where family and close ones gather to share stories.*
+<p align="center">
+  <a href="https://skali.dppst.com"><strong>Website &amp; Docs</strong></a> ·
+  <a href="https://skali.dppst.com/docs/one-click-deploy/">1-Click Setup</a> ·
+  <a href="https://github.com/toorop/skali/releases/latest">Download</a> ·
+  <a href="https://skali.dppst.com/skali-vs-vimeo-youtube/">Cost Comparison</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/toorop/skali/releases/latest"><img src="https://img.shields.io/github/v/release/toorop/skali?color=f59e0b&label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/toorop/skali/actions"><img src="https://img.shields.io/github/actions/workflow/status/toorop/skali/release.yml?label=builds" alt="Release Builds" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+</p>
+
+> [!NOTE]
+> **Public Beta (`v0.9.0`)**: Skali is freshly released and not yet tested on every OS configuration. Feedback and bug reports are very welcome ([open an issue](https://github.com/toorop/skali/issues)). If you need battle-tested stability, check back in a few days for `v1.0.0`.
+
+> *Old Norse `skáli`: the great hall where family and close ones gather around the hearth to share stories.*
 
 ---
 
-## Features (V1)
+## Screenshots
 
-### Web Platform (`apps/web` — 100% Cloudflare)
-- **Single deployment** via Cloudflare Workers + Workers Static Assets (`Hono` + `React` + `Vite` + `Tailwind CSS`).
-- **4 visibility modes**: `draft`, `private`, `restricted` (groups or invited accounts), and `public`.
-- **Revocable secret share links** (no account required, optional expiration) for any video or collection.
-- **Organization & discovery**: 1-level Collections (shareable as a block), free tags, shooting date (`recorded_at`, auto-extracted from FFprobe), and native **SQLite FTS5** full-text search on D1.
-- **Cinema-first player**: adaptive **HLS fMP4 (CMAF)** (native on Safari/iOS/AirPlay, `hls.js` elsewhere), timeline hover preview (**sprite sheet + WebVTT**), chapter markers, automatic resume, comments (signed-in users), and clean **`<iframe>` embed** (`/embed/:id`) for public videos.
-- **Zero-D1-per-segment private R2 streaming**: 1 private R2 bucket with stateless HMAC-SHA256 media tokens + shared **Cloudflare Edge Cache** for high-traffic public videos & embeds.
-- **Passwordless auth**: allowlisted Magic Links via native **Cloudflare Email Service** (`send_email`), with copyable invite links as fallback.
-- **Bilingual FR / EN**, cinema dark theme by default (with light/dark toggle).
-
-### Desktop & CLI Publisher (`apps/desktop` — 100% pure Rust)
-- **`skali-core`**: FFprobe metadata & `recorded_at` extraction, hardware encoder probing (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`, automatic CPU fallback), extensible `EncodePlan` (`Auto / 4K`, `1080p max`, `Eco` without upscaling), HLS fMP4 + 5 auto WebP thumbnails + WebVTT sprite sheet, persistent resumable direct-to-R2 parallel uploader.
-- **`skali-cli`** (`skali`): full command-line workflow for testing, scripting and batch publishing.
-- **`skali-desktop`**: lightweight native cross-platform GUI built with **`Iced 0.14`** (no Electron, no WebView) — drag & drop batch queue, multi-instance support, one-click official FFmpeg download/update.
+| Web Catalog (Cinema Dark) | 4K HLS Player + Timeline Hover Preview |
+| :---: | :---: |
+| ![Skali Web Catalog](./assets/screenshots/web-home.jpg) | ![Skali 4K HLS Player](./assets/screenshots/web-player.jpg) |
+| **Native Rust Publisher (GPU / CPU)** | **1-Click Cloudflare Deploy Wizard** |
+| ![Skali Desktop Publisher](./assets/screenshots/desktop-queue.jpg) | ![Skali 1-Click Cloudflare Deploy](./assets/screenshots/desktop-deploy.jpg) |
 
 ---
 
-## Quick Start (Local Development)
+## Why Skali?
+
+- **100% on your own Cloudflare account**: 1 Worker + Static Assets, 1 D1 SQLite database, 1 private R2 bucket. Zero VPS, zero Docker, zero egress fees (first 10 GB free, then $0.015/GB/month).
+- **1-click deploy, update, rollback & teardown**: directly from the lightweight pure-Rust **Skali** desktop app (no Node.js or Wrangler required).
+- **Local GPU & CPU encoding**: adaptive **HLS fMP4 (CMAF)** up to 4K encoded once on your machine (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`, or standard CPU `libx264` on any laptop/PC), with 4 presets (`Archive / 4K HQ`, `Auto / 4K`, `1080p max`, `Eco`), 5 auto WebP thumbnails, WebVTT timeline scrubbing sprites, 1-click FFmpeg + `yt-dlp` setup, and resumable direct-to-R2 parallel uploads.
+- **Privacy by design, zero cookie banner**: zero ads, zero third-party trackers, zero cookies for public or link-shared viewers, anonymous daily HMAC view counter (zero stored IP addresses), built-in `/privacy` page and optional `/legal` editor.
+- **Fine-grained sharing**: 4 visibility modes (`draft`, `private`, `restricted` by groups/accounts via passwordless Magic Links, `public`), revocable secret share links with optional expiration, Collections, tags, SQLite FTS5 search, and clean `<iframe>` embeds.
+- **Cinema-first playback everywhere**: silent HLS hover previews, chapters, auto-resume, AirPlay, Chromecast, and installable mobile PWA.
+- **Multilingual**: ships in **English & French** in v1.0. Want another language? [Open an issue](https://github.com/toorop/skali/issues) and we'll prioritize based on demand.
+
+---
+
+## Quick Start (1-Click, Recommended)
+
+1. **Download Skali** from [GitHub Releases](https://github.com/toorop/skali/releases/latest) (or [skali.dppst.com/#download](https://skali.dppst.com/#download)):
+   - **Windows**: `Skali-Setup-vX.Y.Z-x86_64.exe` (user-level installer, no admin rights required) or portable `.zip`
+   - **macOS**: `Skali-vX.Y.Z-macos-arm64.dmg` (Apple Silicon) or `x86_64.dmg` (Intel). See the [macOS Gatekeeper note](https://skali.dppst.com/docs/install/#macos-gatekeeper)
+   - **Linux**: `AppImage`, `.deb`, `.tar.gz` (`install.sh`), or Arch `PKGBUILD`
+2. Open **Skali**, click **Deploy on Cloudflare**, follow the pre-filled API token link, and click **Deploy**.
+3. Click **Open admin (signed in)**, drop your videos into Skali (or import from YouTube), and share!
+
+Full walkthrough: **[skali.dppst.com/docs/one-click-deploy/](https://skali.dppst.com/docs/one-click-deploy/)**.
+
+---
+
+## Architecture
+
+| Component | Path | Stack |
+| --- | --- | --- |
+| **Web Platform** | [`apps/web`](./apps/web) | Cloudflare Workers + Static Assets, Hono, React, Vite, Tailwind CSS, D1 (FTS5), private R2 (HMAC-SHA256 stateless media tokens) |
+| **Desktop App & CLI** | [`apps/desktop`](./apps/desktop) | Pure Rust workspace: `skali-core`, `skali-cli` (`skali`), `skali-desktop` (`Iced 0.14`, native GUI, no Electron) |
+| **Website & Docs** | [`site`](./site) | Astro + Starlight deployed on Cloudflare Workers Static Assets (`skali.dppst.com`) |
+
+---
+
+## Local Development & Manual Deployment
 
 ### 1. Web (`apps/web`)
 
@@ -40,70 +87,35 @@ npm run db:migrate:local
 npm run dev
 ```
 
-Open `http://localhost:5173`. Sign in with the email configured in `ADMIN_EMAIL` (in `wrangler.jsonc`); during local dev the Magic Link URL is printed directly in your terminal.
+Open `http://localhost:5173`. Sign in with the email configured in `ADMIN_EMAIL`; during local dev the Magic Link URL is printed in your terminal.
 
-Run checks & tests:
 ```bash
 npm run typecheck
 npm test
 npm run build
 ```
 
-### 2. Rust CLI & Desktop (`apps/desktop`)
+### 2. Rust Desktop & CLI (`apps/desktop`)
 
 ```bash
 cd apps/desktop
-
-# Run tests (includes a real FFmpeg HLS fMP4 integration test)
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 
-# Run the native desktop GUI
+# Launch the native desktop GUI
 cargo run -p skali-desktop
 
 # Or use the CLI
 cargo run -p skali-cli -- ffmpeg status
-cargo run -p skali-cli -- instance add local http://localhost:5173 --api-key skl_...
 cargo run -p skali-cli -- publish ./my-video.mp4 --preset auto
 ```
 
----
-
-## Deploying to Cloudflare (100% Cloudflare)
-
-1. **Create D1 database & R2 bucket**:
-   ```bash
-   cd apps/web
-   npx wrangler d1 create skali-db
-   npx wrangler r2 bucket create skali-media
-   ```
-   Copy the returned `database_id` into `apps/web/wrangler.jsonc`, and set `APP_URL`, `SITE_NAME`, `EMAIL_FROM`, and `ADMIN_EMAIL`.
-
-2. **Enable Cloudflare Email Service** on your sending domain (optional — invite links can always be copied manually from `/admin`):
-   ```bash
-   npx wrangler email sending enable yourdomain.com
-   ```
-
-3. **Set Worker secrets**:
-   ```bash
-   # Random 32+ byte secret for stateless HLS HMAC tokens
-   npx wrangler secret put PLAYBACK_HMAC_SECRET
-
-   # R2 S3 API token (Object Read & Write on `skali-media`) for direct presigned uploads from Rust
-   npx wrangler secret put R2_ACCOUNT_ID
-   npx wrangler secret put R2_ACCESS_KEY_ID
-   npx wrangler secret put R2_SECRET_ACCESS_KEY
-   ```
-
-4. **Apply D1 migrations & deploy**:
-   ```bash
-   npm run db:migrate:remote
-   npm run deploy
-   ```
-
-5. **Bootstrap admin**: visit `https://your-domain/login`, enter your `ADMIN_EMAIL`, click the Magic Link, then open `/admin` to create an API key for `skali-desktop` / `skali-cli`.
+For manual `wrangler` deployment and full CLI reference, see **[skali.dppst.com/docs/manual-deploy/](https://skali.dppst.com/docs/manual-deploy/)**.
 
 ---
 
-## License
+## Author & License
 
-MIT — see [LICENSE](./LICENSE).
+Made by **[Stéphane Depierrepont](https://skali.dppst.com/about/)** ([dppst.com](https://dppst.com/) · [GitHub](https://github.com/toorop)).
+
+Released under the **MIT License**. See [LICENSE](./LICENSE).

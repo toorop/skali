@@ -1,0 +1,76 @@
+/* Starlight, dressed in Skali's cinema dark and hearth amber palette. Dark is default; light is offered on the docs only. */
+:root {
+	--sl-font: var(--s-sans);
+	--sl-text-h2: 1.65rem;
+	--sl-text-h3: 1.25rem;
+	--sl-text-h4: 1.1rem;
+	--sl-color-white: #f3f4f6;
+	--sl-color-gray-1: #e4e7ec;
+	--sl-color-gray-2: #c5ccd6;
+	--sl-color-gray-3: #949eae;
+	--sl-color-gray-4: #657085;
+	--sl-color-gray-5: #262b38;
+	--sl-color-gray-6: #171a21;
+	--sl-color-black: #111318;
+	--sl-color-accent-low: rgba(245, 158, 11, 0.14);
+	--sl-color-accent: #f59e0b;
+	--sl-color-accent-high: #fbbf24;
+	--sl-color-text-accent: #fbbf24;
+	--sl-color-bg-nav: #111318;
+	--sl-color-bg-sidebar: #111318;
+	--sl-color-hairline: #262b38;
+	--sl-color-hairline-light: #1e222d;
+	--sl-color-hairline-shade: #0b0c0f;
+}
+:root[data-theme='light'] {
+	--sl-color-white: #111318;
+	--sl-color-gray-1: #1f2430;
+	--sl-color-gray-2: #353d4e;
+	--sl-color-gray-3: #5b6476;
+	--sl-color-gray-4: #8791a3;
+	--sl-color-gray-5: #d7dce4;
+	--sl-color-gray-6: #eff1f5;
+	--sl-color-gray-7: #f7f8fa;
+	--sl-color-black: #ffffff;
+	--sl-color-accent-low: #fef3c7;
+	--sl-color-accent: #d97706;
+	--sl-color-accent-high: #92400e;
+	--sl-color-text-accent: #b45309;
+	--sl-color-bg-nav: #ffffff;
+	--sl-color-bg-sidebar: #ffffff;
+	--sl-color-hairline: #dde1e8;
+	--sl-color-hairline-light: #eaedf2;
+	--sl-color-hairline-shade: #cfd5df;
+}
+
+:focus-visible { outline-color: var(--sl-color-accent); }
+
+.sl-markdown-content :is(h2, h3) { letter-spacing: -0.02em; }
+.sl-markdown-content h2 { font-weight: 800; }
+h1#_top { font-weight: 800; letter-spacing: -0.035em; }
+
+.sl-markdown-content a:not(:where(.not-content *)) { color: var(--sl-color-white); text-decoration-color: var(--sl-color-accent); text-underline-offset: 3px; }
+.sl-markdown-content a:not(:where(.not-content *)):hover { color: var(--sl-color-text-accent); text-decoration-color: currentColor; }
+
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover { background: var(--sl-color-accent-low); color: var(--sl-color-white); box-shadow: inset 2px 0 0 var(--sl-color-accent); font-weight: 600; }
+
+.starlight-aside { border-inline-start-color: var(--sl-color-accent); background: var(--sl-color-gray-6); }
+.starlight-aside__title { color: var(--sl-color-white); }
+
+.sl-markdown-content :not(pre) > code { background: var(--sl-color-gray-6); border: 1px solid var(--sl-color-gray-5); border-radius: 6px; padding: 0.1em 0.45em; font-family: var(--s-mono); font-size: 0.88em; color: var(--sl-color-white); }
+
+/* Download button in the docs header. */
+.s-download { display: inline-flex; align-items: center; padding: 0.5rem 0.95rem; border-radius: 8px; background: var(--sl-color-accent); color: #0b0c0f; font-weight: 700; font-size: 0.9rem; text-decoration: none; white-space: nowrap; }
+.s-download:hover { opacity: 0.92; }
+
+.s-copy { display: inline-flex; align-items: center; gap: 0.4rem; flex: none; padding: 0.4rem 0.7rem; border: 1px solid var(--sl-color-gray-5); border-radius: 8px; background: transparent; color: var(--sl-color-white); font: 600 0.85rem/1 var(--sl-font); cursor: pointer; }
+.s-copy:hover { border-color: var(--sl-color-accent); }
+.s-copy svg { width: 15px; height: 15px; }
+
+@media (min-width: 72rem) {
+	.right-sidebar-container { width: 20rem; }
+	[data-has-sidebar][data-has-toc] .main-pane { width: calc(100% - 20rem); --sl-content-margin-inline: auto; }
+}
+@media (min-width: 90rem) { :root { --sl-content-width: 50rem; } }
+@media (min-width: 120rem) { html { font-size: 112.5%; } :root { --sl-content-width: 54rem; } }

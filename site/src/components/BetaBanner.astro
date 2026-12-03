@@ -1,0 +1,57 @@
+---
+import { GITHUB_REPO, SKALI_VERSION } from '../lib/downloads';
+---
+
+<div class="beta-banner" role="status">
+	<div class="beta-inner">
+		<span class="beta-pill">Public Beta</span>
+		<span>
+			Skali v{SKALI_VERSION} is freshly out and not yet tested on every OS setup. Feedback and bug reports are very welcome (<a href={`${GITHUB_REPO}/issues`}>open an issue</a>). Need battle-tested stability? Check back in a few days for v1.0.
+		</span>
+	</div>
+</div>
+
+<style>
+	.beta-banner {
+		background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.08));
+		border-bottom: 1px solid rgba(245, 158, 11, 0.3);
+		color: #e5e7eb;
+		font-size: 13.5px;
+		line-height: 1.45;
+	}
+	.beta-inner {
+		max-width: 1280px;
+		margin: 0 auto;
+		padding: 9px clamp(16px, 4vw, 48px);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 8px 12px;
+		text-align: center;
+	}
+	.beta-pill {
+		display: inline-flex;
+		align-items: center;
+		line-height: 1;
+		padding: 5px 9px 4px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		background: rgba(245, 158, 11, 0.2);
+		border: 1px solid rgba(245, 158, 11, 0.45);
+		color: #fbbf24;
+	}
+	.beta-banner a {
+		color: #fbbf24;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		font-weight: 600;
+	}
+	.beta-banner a:hover { color: #fde68a; }
+	:global([data-theme='light']) .beta-banner { background: #fef3c7; border-bottom-color: #f59e0b; color: #1f2430; }
+	:global([data-theme='light']) .beta-pill { background: #fde68a; border-color: #d97706; color: #92400e; }
+	:global([data-theme='light']) .beta-banner a { color: #b45309; }
+</style>

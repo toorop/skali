@@ -1,0 +1,12 @@
+// Cloudflare Workers with static assets, dedicated solely to skali.dppst.com.
+{
+	"name": "skali-site",
+	"compatibility_date": "2026-12-03",
+	// Cloudflare manages the DNS record and TLS certificate for skali.dppst.com without touching other records on dppst.com.
+	"routes": [{ "pattern": "skali.dppst.com", "custom_domain": true }],
+	"assets": {
+		"directory": "./dist",
+		// Unknown URLs get Starlight's 404 page with a real HTTP 404 status.
+		"not_found_handling": "404-page"
+	}
+}

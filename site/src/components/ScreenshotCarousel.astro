@@ -1,0 +1,229 @@
+---
+import { Picture } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+export interface Slide {
+	label: string;
+	title: string;
+	caption: string;
+	image: ImageMetadata;
+	alt: string;
+}
+
+interface Props {
+	slides: Slide[];
+}
+
+const { slides } = Astro.props;
+---
+
+<div class="carousel" data-carousel tabindex="0" aria-roledescription="carousel" aria-label="Skali interface screenshots">
+	<div class="tabs" role="tablist" aria-label="Choose screenshot">
+		{slides.map((s, i) => (
+			<button
+				type="button"
+				role="tab"
+				class:list={['tab', { active: i === 0 }]}
+				aria-selected={i === 0 ? 'true' : 'false'}
+				data-index={i}
+			>
+				{s.label}
+			</button>
+		))}
+	</div>
+
+	<div class="viewport">
+		<div class="track" data-track>
+			{slides.map((s, i) => (
+				<figure class:list={['slide', { active: i === 0 }]} data-slide={i} aria-hidden={i === 0 ? 'false' : 'true'}>
+					<div class="frame">
+						<Picture
+							src={s.image}
+							alt={s.alt}
+							widths={[640, 1200]}
+							sizes="(min-width: 1120px) 1040px, 100vw"
+							formats={['avif', 'webp']}
+						/>
+					</div>
+				</figure>
+			))}
+		</div>
+
+		<button type="button" class="nav prev" data-prev aria-label="Previous screenshot">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+		</button>
+		<button type="button" class="nav next" data-next aria-label="Next screenshot">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+		</button>
+	</div>
+
+	<div class="meta">
+		<div class="caption" data-caption>
+			<strong>{slides[0].title}</strong>: {slides[0].caption}
+		</div>
+		<div class="dots" aria-hidden="true">
+			{slides.map((_, i) => (
+				<span class:list={['dot', { active: i === 0 }]} data-dot={i}></span>
+			))}
+		</div>
+	</div>
+</div>
+
+<script define:vars={{ captions: slides.map((s) => ({ title: s.title, caption: s.caption })) }}>
+	document.querySelectorAll('[data-carousel]').forEach((root) => {
+		const slides = Array.from(root.querySelectorAll('[data-slide]'));
+		const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+		const dots = Array.from(root.querySelectorAll('[data-dot]'));
+		const captionEl = root.querySelector('[data-caption]');
+		const prevBtn = root.querySelector('[data-prev]');
+		const nextBtn = root.querySelector('[data-next]');
+		let index = 0;
+		let paused = false;
+		let timer = null;
+		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+		function show(next) {
+			index = (next + slides.length) % slides.length;
+			slides.forEach((el, i) => {
+				const on = i === index;
+				el.classList.toggle('active', on);
+				el.setAttribute('aria-hidden', on ? 'false' : 'true');
+			});
+			tabs.forEach((el, i) => {
+				const on = i === index;
+				el.classList.toggle('active', on);
+				el.setAttribute('aria-selected', on ? 'true' : 'false');
+			});
+			dots.forEach((el, i) => el.classList.toggle('active', i === index));
+			if (captionEl) {
+				const item = captions[index];
+				captionEl.innerHTML = '';
+				const strong = document.createElement('strong');
+				strong.textContent = item.title;
+				captionEl.append(strong, `: ${item.caption}`);
+			}
+		}
+
+		function start() {
+			if (reduced || paused || timer) return;
+			timer = setInterval(() => show(index + 1), 5000);
+		}
+		function stop() {
+			if (timer) {
+				clearInterval(timer);
+				timer = null;
+			}
+		}
+		function manual(next) {
+			paused = true;
+			stop();
+			show(next);
+		}
+
+		prevBtn?.addEventListener('click', () => manual(index - 1));
+		nextBtn?.addEventListener('click', () => manual(index + 1));
+		tabs.forEach((tab) => tab.addEventListener('click', () => manual(Number(tab.dataset.index))));
+
+		root.addEventListener('mouseenter', stop);
+		root.addEventListener('mouseleave', start);
+		root.addEventListener('focusin', stop);
+		root.addEventListener('focusout', start);
+		root.addEventListener('keydown', (e) => {
+			if (e.key === 'ArrowLeft') manual(index - 1);
+			if (e.key === 'ArrowRight') manual(index + 1);
+		});
+
+		let touchX = null;
+		root.addEventListener('touchstart', (e) => (touchX = e.touches[0].clientX), { passive: true });
+		root.addEventListener('touchend', (e) => {
+			if (touchX === null) return;
+			const dx = e.changedTouches[0].clientX - touchX;
+			touchX = null;
+			if (Math.abs(dx) > 40) manual(dx < 0 ? index + 1 : index - 1);
+		});
+
+		start();
+	});
+</script>
+
+<style>
+	.carousel { max-width: 1060px; margin: 0 auto; outline: none; }
+	.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+	.tab {
+		appearance: none;
+		background: var(--s-panel);
+		color: var(--s-ink-2);
+		border: 1px solid var(--s-line);
+		border-radius: 999px;
+		padding: 8px 14px;
+		font: 600 13.5px/1 var(--s-sans);
+		cursor: pointer;
+		transition: border-color 0.15s, color 0.15s, background 0.15s;
+	}
+	.tab:hover { color: var(--s-ink); border-color: var(--s-line-hi); }
+	.tab.active {
+		background: var(--s-amber-dim);
+		border-color: rgba(245, 158, 11, 0.55);
+		color: var(--s-amber-hi);
+	}
+
+	.viewport {
+		position: relative;
+		border-radius: 14px;
+		overflow: hidden;
+		border: 1px solid var(--s-line);
+		background: #090a0d;
+		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+		aspect-ratio: 16 / 10;
+	}
+	.track { position: relative; width: 100%; height: 100%; }
+	.slide {
+		position: absolute;
+		inset: 0;
+		margin: 0;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 0.35s ease;
+	}
+	.slide.active { opacity: 1; pointer-events: auto; }
+	.frame { width: 100%; height: 100%; display: grid; place-items: center; padding: 12px; }
+	.frame :global(picture) { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+	.frame :global(img) { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; border-radius: 6px; display: block; }
+
+	.nav {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 42px;
+		height: 42px;
+		border-radius: 50%;
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		background: rgba(11, 12, 15, 0.78);
+		color: var(--s-ink);
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+		backdrop-filter: blur(6px);
+		transition: background 0.15s, border-color 0.15s;
+		z-index: 2;
+	}
+	.nav:hover { background: rgba(23, 26, 33, 0.95); border-color: var(--s-amber); color: var(--s-amber-hi); }
+	.nav svg { width: 20px; height: 20px; }
+	.prev { left: 14px; }
+	.next { right: 14px; }
+
+	.meta { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px; padding: 0 4px; }
+	.caption { font-size: 15px; color: var(--s-ink-2); }
+	.caption :global(strong) { color: var(--s-ink); font-weight: 600; }
+	.dots { display: flex; gap: 6px; flex: none; }
+	.dot { width: 7px; height: 7px; border-radius: 999px; background: var(--s-line-hi); transition: width 0.2s, background 0.2s; }
+	.dot.active { width: 22px; background: var(--s-amber); }
+
+	@media (max-width: 720px) {
+		.viewport { aspect-ratio: 4 / 3; }
+		.nav { width: 34px; height: 34px; }
+		.prev { left: 8px; }
+		.next { right: 8px; }
+		.meta { flex-direction: column; align-items: flex-start; }
+	}
+</style>

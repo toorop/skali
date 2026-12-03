@@ -65,6 +65,7 @@ pub fn main() -> iced::Result {
         })
         .window(window::Settings {
             size: iced::Size::new(960.0, 660.0),
+            min_size: Some(iced::Size::new(680.0, 500.0)),
             icon: window_icon,
             ..Default::default()
         })
@@ -2228,7 +2229,7 @@ impl App {
             && !self.config.instances.is_empty()
             && has_runnable;
 
-        let toolbar = row![
+        let actions_group = row![
             button(text(s.add_videos).size(12))
                 .on_press(Message::PickFiles)
                 .padding([7, 13])
@@ -2249,7 +2250,11 @@ impl App {
                 .on_press_maybe(has_completed.then_some(Message::ClearCompleted))
                 .padding([7, 12])
                 .style(secondary_btn),
-            Space::new().width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let selectors_group = row![
             text(format!("{}:", s.preset))
                 .size(11)
                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
@@ -2259,6 +2264,7 @@ impl App {
                     Some(PresetOption(self.config.default_preset, lang)),
                     Message::SelectDefaultPreset
                 )
+                .width(Length::Fixed(152.0))
                 .text_size(12)
                 .padding([6, 10])
                 .style(clean_pick_list),
@@ -2278,6 +2284,7 @@ impl App {
                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
             tooltip(
                 pick_list(instance_names, active_name, Message::SelectActiveInstance)
+                    .width(Length::Fixed(132.0))
                     .text_size(12)
                     .padding([6, 10])
                     .style(clean_pick_list),
@@ -2294,6 +2301,11 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+
+        let toolbar = row![actions_group, selectors_group]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .wrap();
 
         content = content.push(toolbar);
 

@@ -1,0 +1,432 @@
+---
+import Base from '../layouts/Base.astro';
+import DemoStage from '../components/DemoStage.astro';
+import ScreenshotCarousel from '../components/ScreenshotCarousel.astro';
+import { DOWNLOADS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
+import shotWebHome from '../assets/screenshots/web-home.png';
+import shotWebPlayer from '../assets/screenshots/web-player.png';
+import shotDesktopQueue from '../assets/screenshots/desktop-queue.png';
+import shotDesktopDeploy from '../assets/screenshots/desktop-deploy.png';
+import shotDesktopEdit from '../assets/screenshots/desktop-edit.png';
+
+const gallerySlides = [
+	{
+		label: '4K Player',
+		title: 'Cinema-first 4K HLS player',
+		caption: 'Live WebVTT timeline hover previews, Chromecast, AirPlay, tags, collections, and clean iframe embeds.',
+		image: shotWebPlayer,
+		alt: 'Skali 4K HLS web player with live WebVTT timeline hover preview, AirPlay, Chromecast, Embed and Share controls',
+	},
+	{
+		label: 'Web Catalog',
+		title: 'Private & public catalog',
+		caption: 'Dark cinema grid with 4K and visibility badges, collections, tags, and instant SQLite FTS5 search.',
+		image: shotWebHome,
+		alt: 'Skali web video catalog in dark cinema theme with 4K and Private visibility badges',
+	},
+	{
+		label: 'Rust Publisher',
+		title: 'Native Rust publisher',
+		caption: 'Drag, drop, or paste videos; encode locally on GPU or CPU and upload straight to Cloudflare R2.',
+		image: shotDesktopQueue,
+		alt: 'Skali native Rust desktop app encoding HLS with NVIDIA NVENC and uploading to Cloudflare R2',
+	},
+	{
+		label: '1-Click Deploy',
+		title: '1-click Cloudflare deploy',
+		caption: 'Pick a site name, region, and free workers.dev or custom domain, then click Deploy.',
+		image: shotDesktopDeploy,
+		alt: 'Skali 1-click Cloudflare deploy wizard with timezone region selection and workers.dev or custom domain',
+	},
+	{
+		label: 'Admin Editor',
+		title: 'Simple admin & thumbnails',
+		caption: 'Switch visibility modes, pick from 5 auto-generated WebP covers, add chapters, tags, and secret links.',
+		image: shotDesktopEdit,
+		alt: 'Skali web administration video editor with visibility modes, 5 auto-generated cover thumbnails, tags and chapters',
+	},
+];
+
+const title = 'Skali: Open-source YouTube & Vimeo alternative on Cloudflare';
+const description =
+	'Self-hosted, ad-free video hosting on your own Cloudflare account in one click. Pure-Rust desktop app, local GPU HLS encoding, zero R2 egress fees, and zero cookie banners. MIT licensed.';
+
+const faqs = [
+	{
+		q: 'How much does it cost to run Skali on Cloudflare?',
+		a: 'Skali itself is free and open source (MIT). Cloudflare R2 includes 10 GB of storage free every month, then costs $0.015 per GB per month with $0 egress fees regardless of how many people watch your videos. Workers and D1 include generous free tiers that cover most personal, family, and small creator instances.',
+	},
+	{
+		q: 'Do I need Docker, a VPS, or command-line skills?',
+		a: 'No. Download the native Skali app for Windows, macOS, or Linux, and follow its built-in guided assistant. It walks you through connecting Cloudflare and creates the D1 database, private R2 bucket, Worker, and custom domain automatically. Developers who prefer Wrangler or CI/CD can also deploy manually.',
+	},
+	{
+		q: 'Why does Skali need no cookie banner?',
+		a: 'Skali includes zero ads, zero third-party marketing scripts, and zero cross-site tracking. Viewers browsing public or link-shared videos receive no cookies at all. The only session cookie is strictly functional for signed-in accounts, and the built-in view counter uses a daily anonymous HMAC hash without storing IP addresses.',
+	},
+	{
+		q: 'Which languages does Skali support?',
+		a: 'Both the Skali web platform and the desktop app ship in English and French in v1.0. More languages are planned based on community demand: open a GitHub issue to request your language.',
+	},
+];
+
+const jsonLd = [
+	{
+		'@context': 'https://schema.org',
+		'@type': 'WebSite',
+		'@id': 'https://skali.dppst.com/#website',
+		name: 'Skali',
+		url: 'https://skali.dppst.com/',
+		description,
+	},
+	{
+		'@context': 'https://schema.org',
+		'@type': 'SoftwareApplication',
+		'@id': 'https://skali.dppst.com/#software',
+		name: 'Skali',
+		softwareVersion: SKALI_VERSION,
+		description,
+		applicationCategory: 'MultimediaApplication',
+		applicationSubCategory: 'Self-Hosted Video Hosting Platform',
+		operatingSystem: 'Windows, macOS, Linux',
+		license: 'https://opensource.org/licenses/MIT',
+		url: 'https://skali.dppst.com/',
+		downloadUrl: RELEASES_PAGE,
+		offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+		author: { '@type': 'Person', '@id': 'https://skali.dppst.com/about/#author', name: 'Stéphane Depierrepont', url: 'https://skali.dppst.com/about/' },
+	},
+	{
+		'@context': 'https://schema.org',
+		'@type': 'FAQPage',
+		mainEntity: faqs.map((item) => ({
+			'@type': 'Question',
+			name: item.q,
+			acceptedAnswer: { '@type': 'Answer', text: item.a },
+		})),
+	},
+];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+	<div class="wrap intro">
+		<p class="kicker">Open-source (MIT) · 100% Cloudflare · Windows, macOS &amp; Linux</p>
+		<h1>Your own video platform.<br /> Zero ads, zero egress fees.</h1>
+		<div class="intro-row">
+			<p class="lede">
+				Skali is a private, ad-free alternative to YouTube and Vimeo that runs on your own Cloudflare account.
+				Deploy in one click from the lightweight Rust app, encode adaptive 4K HLS locally (on your GPU or CPU), and stream
+				worldwide with zero bandwidth fees and zero cookie banners.
+			</p>
+			<div class="actions">
+				<a class="btn btn-solid" href="#download">Download Skali v{SKALI_VERSION}</a>
+				<a class="btn btn-line" href="/docs/one-click-deploy/">1-click setup guide</a>
+			</div>
+		</div>
+	</div>
+
+	<div class="board">
+		<div class="wrap">
+			<DemoStage />
+		</div>
+	</div>
+
+	<section>
+		<div class="wrap">
+			<h2 class="head">Live on your Cloudflare account<br /> in three steps.</h2>
+			<ol class="steps">
+				<li>
+					<span class="step-num">01</span>
+					<h3>Install the native Skali app</h3>
+					<p>
+						A single lightweight Rust binary (no Electron, no Docker, no Node.js required). Available for Windows,
+						macOS, and Linux, with one-click FFmpeg and <code>yt-dlp</code> setup built in.
+					</p>
+				</li>
+				<li>
+					<span class="step-num">02</span>
+					<h3>Deploy to Cloudflare in 1 click</h3>
+					<p>
+						The built-in wizard guides you through Cloudflare setup, creates your D1 database, private R2 bucket,
+						Worker, TLS certificate, and admin login automatically.
+					</p>
+				</li>
+				<li>
+					<span class="step-num">03</span>
+					<h3>Drop videos and share cleanly</h3>
+					<p>
+						Drag, drop, or paste videos. Skali encodes HLS fMP4 locally (using your GPU when available, or your CPU),
+						builds hover previews and timeline sprites, uploads straight to R2, and gives you private, restricted, or public links.
+					</p>
+				</li>
+			</ol>
+		</div>
+	</section>
+
+	<section class="band">
+		<div class="wrap">
+			<h2 class="head">Inside Skali</h2>
+			<p class="sub">Real screens from a live Cloudflare instance and the native Rust desktop app.</p>
+			<ScreenshotCarousel slides={gallerySlides} />
+		</div>
+	</section>
+
+	<section>
+		<div class="wrap">
+			<h2 class="head">Full control over your videos<br /> and who watches them.</h2>
+			<div class="props">
+				<div class="prop">
+					<h3>4 visibility modes &amp; revocable links</h3>
+					<p>
+						Publish as <strong>Draft</strong>, <strong>Private</strong>, <strong>Restricted</strong> (groups or invited
+						accounts via passwordless Magic Links), or <strong>Public</strong>. Generate revocable secret share links
+						with optional expiration for any video or collection, with no account required for guests.
+					</p>
+				</div>
+				<div class="prop">
+					<h3>Cinema-first playback everywhere</h3>
+					<p>
+						Adaptive <strong>HLS fMP4 (CMAF)</strong> up to 4K, silent hover video preview on thumbnails, WebVTT
+						timeline scrubbing sprites, chapter markers, automatic resume, AirPlay, Chromecast, installable mobile PWA,
+						and clean <code>&lt;iframe&gt;</code> embeds for public videos.
+					</p>
+				</div>
+				<div class="prop">
+					<h3>Privacy by design, zero cookie banner</h3>
+					<p>
+						No ads, no trackers, no third-party analytics. Public viewers receive zero cookies. The built-in view
+						counter uses a daily rotating HMAC hash with zero stored IP addresses, and every instance ships with a
+						ready-to-use <code>/privacy</code> page and an optional <code>/legal</code> editor.
+					</p>
+				</div>
+				<div class="prop">
+					<h3>Local GPU &amp; CPU encoding + YouTube import</h3>
+					<p>
+						Hardware acceleration via NVENC, VA-API, VideoToolbox, Quick Sync, or AMF, with seamless CPU encoding
+						(<code>libx264</code>) on any laptop or PC without a dedicated GPU. Four smart presets
+						(<code>Archive / 4K HQ</code>, <code>Auto / 4K</code>, <code>1080p max</code>, <code>Eco</code>) without
+						upscaling, resumable parallel R2 uploads, and direct YouTube video import via <code>yt-dlp</code>.
+					</p>
+				</div>
+				<div class="prop">
+					<h3>One-click updates &amp; instant rollback</h3>
+					<p>
+						Manage your instance from Skali without touching a terminal: deploy new web releases verified by SHA-256,
+						roll back to the previous Cloudflare deployment in one click, or cleanly tear down all resources.
+					</p>
+				</div>
+				<div class="prop">
+					<h3>Multilingual &amp; community-driven</h3>
+					<p>
+						Both the Web platform and the Skali app ship in <strong>English and French</strong> in v1.0, with automatic
+						language detection and switching. Need another language?{' '}
+						<a href={`${GITHUB_REPO}/issues`}>Open an issue on GitHub</a>: new languages are prioritized directly from
+						user requests.
+					</p>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<section class="band">
+		<div class="wrap">
+			<h2 class="head">What hosting your videos really costs</h2>
+			<p class="sub">
+				Example scenario: <strong>100 GB</strong> of encoded HLS videos (roughly 45 to 65 hours of crisp 1080p) watched
+				for <strong>200 hours per month</strong> across desktop, mobile, and TV.
+			</p>
+			<div class="cost-grid">
+				<div class="cost-card highlight">
+					<span class="pill">Sovereign · MIT</span>
+					<h3>Skali on Cloudflare R2</h3>
+					<p class="price">~$1.35 <span>/ month</span></p>
+					<dl>
+						<div><dt>Storage (first 10 GB free)</dt><dd>90 GB × $0.015 = $1.35/mo</dd></div>
+						<div><dt>Bandwidth / egress</dt><dd><strong>$0</strong> (Cloudflare R2 has zero egress fees)</dd></div>
+						<div><dt>Ads &amp; cookie banners</dt><dd>None. Zero third-party trackers.</dd></div>
+						<div><dt>Ownership</dt><dd>100% on your Cloudflare account &amp; domain</dd></div>
+					</dl>
+				</div>
+
+				<div class="cost-card">
+					<span class="pill muted">Subscription SaaS</span>
+					<h3>Vimeo (Starter / Standard)</h3>
+					<p class="price">$20 – $33 <span>/ month</span></p>
+					<dl>
+						<div><dt>Pricing model</dt><dd>Recurring subscription, often billed annually</dd></div>
+						<div><dt>Bandwidth &amp; limits</dt><dd>Video caps, bandwidth thresholds, plan gating</dd></div>
+						<div><dt>Branding &amp; privacy</dt><dd>Third-party cookies and platform lock-in</dd></div>
+						<div><dt>Ownership</dt><dd>Hosted on Vimeo's servers under Vimeo's terms</dd></div>
+					</dl>
+				</div>
+
+				<div class="cost-card">
+					<span class="pill muted">Ad-funded platform</span>
+					<h3>YouTube</h3>
+					<p class="price">$0 <span>+ ads &amp; tracking</span></p>
+					<dl>
+						<div><dt>Cost</dt><dd>Paid by your viewers' attention and personal data</dd></div>
+						<div><dt>Privacy &amp; embeds</dt><dd>Heavy tracking cookies, suggested third-party videos</dd></div>
+						<div><dt>Private family sharing</dt><dd>Requires Google accounts; unlisted links aren't revocable</dd></div>
+						<div><dt>Ownership</dt><dd>Subject to automated takedowns and re-compression</dd></div>
+					</dl>
+				</div>
+			</div>
+			<p class="cost-note">
+				Under 10 GB of video? Skali typically costs <strong>$0/month</strong> on Cloudflare's free tier.{' '}
+				<a href="/youtube-alternative/">Why use Skali as a YouTube alternative</a> ·{' '}
+				<a href="/skali-vs-vimeo-youtube/">Full cost comparison (including Cloudflare Stream)</a>.
+			</p>
+		</div>
+	</section>
+
+	<section id="download">
+		<div class="wrap">
+			<h2 class="head">Download Skali v{SKALI_VERSION}</h2>
+			<p class="sub">
+				Free, open-source (MIT), native Rust desktop app and CLI. Every release includes verified SHA-256 checksums.
+			</p>
+
+			<div class="dl-grid">
+				<div class="dl-card">
+					<h3>Windows</h3>
+					<p class="dl-sub">Windows 10 / 11 (64-bit). User-level installer, no administrator rights required.</p>
+					<div class="dl-actions">
+						<a class="btn btn-solid" href={DOWNLOADS.windowsInstaller}>Installer (.exe)</a>
+						<a class="btn btn-line" href={DOWNLOADS.windowsPortable}>Portable (.zip)</a>
+					</div>
+					<p class="dl-hint">Includes the GUI (<code>Skali.exe</code>) and CLI (<code>skali-cli.exe</code>).</p>
+				</div>
+
+				<div class="dl-card">
+					<h3>macOS</h3>
+					<p class="dl-sub">Drag <code>Skali.app</code> into Applications. Apple Silicon &amp; Intel builds.</p>
+					<div class="dl-actions">
+						<a class="btn btn-solid" href={DOWNLOADS.macosArm64}>Apple Silicon (.dmg)</a>
+						<a class="btn btn-line" href={DOWNLOADS.macosX64}>Intel (.dmg)</a>
+					</div>
+					<p class="dl-hint">
+						Not yet notarized by Apple: on macOS Sequoia, see the{' '}
+						<a href="/docs/install/#macos-gatekeeper">10-second Gatekeeper step</a>.
+					</p>
+				</div>
+
+				<div class="dl-card">
+					<h3>Linux</h3>
+					<p class="dl-sub">Universal AppImage, Debian/Ubuntu package, tarball, or Arch Linux <code>PKGBUILD</code>.</p>
+					<div class="dl-actions">
+						<a class="btn btn-solid" href={DOWNLOADS.linuxAppImage}>AppImage (x86_64)</a>
+						<a class="btn btn-line" href={DOWNLOADS.linuxDeb}>.deb (amd64)</a>
+					</div>
+					<p class="dl-hint">
+						Also available: <a href={DOWNLOADS.linuxTarball}>.tar.gz + install.sh</a> ·{' '}
+						<a href={DOWNLOADS.linuxPkgbuild}>Arch PKGBUILD</a>
+					</p>
+				</div>
+			</div>
+
+			<p class="dl-footer">
+				<a href={RELEASES_PAGE}>All assets &amp; release notes on GitHub</a> ·{' '}
+				<a href={DOWNLOADS.checksums}>SHA256SUMS.txt</a> ·{' '}
+				<a href="/docs/manual-deploy/">Manual Wrangler / developer guide</a>
+			</p>
+		</div>
+	</section>
+
+	<section class="band">
+		<div class="wrap">
+			<h2 class="head">Frequently asked questions</h2>
+			<div class="faq-list">
+				{faqs.map((item) => (
+					<div class="faq-item">
+						<h3>{item.q}</h3>
+						<p>{item.a}</p>
+					</div>
+				))}
+			</div>
+			<p class="aside"><a href="/docs/faq/">Read the full FAQ</a></p>
+		</div>
+	</section>
+
+	<section class="closing">
+		<div class="wrap">
+			<h2>Host your next video on your own terms.</h2>
+			<div class="actions">
+				<a class="btn btn-solid big" href="#download">Download Skali</a>
+				<a class="btn btn-line big" href="/docs/">Read the documentation</a>
+			</div>
+			<p class="needs">
+				Requires a free Cloudflare account and Skali for Windows, macOS, or Linux.{' '}
+				<a href={GITHUB_REPO}>Source code on GitHub (MIT)</a>.
+			</p>
+		</div>
+	</section>
+</Base>
+
+<style>
+	.intro { padding-top: clamp(40px, 5vw, 68px); padding-bottom: clamp(28px, 3vw, 40px); }
+	.kicker { margin: 0 0 14px; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--s-amber-hi); }
+	h1 { font-size: clamp(2.4rem, 5vw, 4.3rem); line-height: 1.02; font-weight: 800; letter-spacing: -0.035em; }
+	.intro-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 48px; margin-top: 22px; }
+	.lede { margin: 0; flex: 1 1 32em; max-width: 50em; font-size: 18px; color: var(--s-ink-2); }
+	.actions { display: flex; gap: 12px; flex-wrap: wrap; }
+
+	.board { background: var(--s-board); border-block: 1px solid var(--s-line); padding: clamp(20px, 3vw, 36px) 0 clamp(28px, 4vw, 48px); }
+
+	section { padding: clamp(64px, 8vw, 112px) 0; }
+	section + section { border-top: 1px solid var(--s-line); }
+	section.band { background: var(--s-board); border-block: 1px solid var(--s-line); }
+	section.band + section { border-top: 0; }
+	h2 { font-size: clamp(2rem, 3.8vw, 3.1rem); line-height: 1.06; font-weight: 800; letter-spacing: -0.03em; max-width: 28ch; text-wrap: balance; }
+	.head { margin-bottom: clamp(32px, 4.5vw, 52px); }
+	.sub { margin: calc(-1 * clamp(18px, 2.5vw, 32px)) 0 clamp(32px, 4vw, 48px); max-width: 44em; font-size: 18px; }
+
+	.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(20px, 3vw, 32px); list-style: none; padding: 0; margin: 0; }
+	.steps li { background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 14px; padding: clamp(22px, 2.6vw, 30px); }
+	.step-num { display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-family: var(--s-mono); font-size: 13px; font-weight: 700; color: var(--s-amber-hi); background: var(--s-amber-dim); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px; padding: 6px 9px; margin-bottom: 16px; }
+	.steps h3 { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; margin-bottom: 10px; }
+	.steps p { margin: 0; font-size: 15.5px; color: var(--s-ink-2); }
+
+	.props { border-top: 1px solid var(--s-line); }
+	.prop { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 24px; padding: 26px 0; border-bottom: 1px solid var(--s-line); }
+	.prop h3 { font-size: clamp(19px, 2vw, 24px); font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+	.prop p { margin: 0; max-width: 42em; }
+	.prop code { font-family: var(--s-mono); font-size: 0.88em; background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 5px; padding: 1px 6px; color: var(--s-ink); }
+
+	.cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+	.cost-card { background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 14px; padding: clamp(22px, 2.8vw, 30px); display: flex; flex-direction: column; }
+	.cost-card.highlight { background: linear-gradient(180deg, rgba(245, 158, 11, 0.09) 0%, var(--s-panel) 45%); border-color: rgba(245, 158, 11, 0.45); }
+	.pill { align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--s-amber-hi); background: var(--s-amber-dim); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 999px; padding: 7px 10px 5px; margin-bottom: 14px; }
+	.pill.muted { color: var(--s-muted); background: rgba(255, 255, 255, 0.04); border-color: var(--s-line); }
+	.cost-card h3 { font-size: 20px; font-weight: 700; margin-bottom: 10px; }
+	.price { font-size: clamp(28px, 3vw, 38px); font-weight: 800; letter-spacing: -0.03em; color: var(--s-ink); margin: 0 0 22px; line-height: 1.1; }
+	.price span { font-size: 15px; font-weight: 500; color: var(--s-muted); }
+	.cost-card dl { margin: 0; display: grid; gap: 14px; }
+	.cost-card dt { font-size: 13px; color: var(--s-muted); }
+	.cost-card dd { margin: 2px 0 0; font-size: 15px; color: var(--s-ink-2); }
+	.cost-note { margin-top: 22px; font-size: 15px; color: var(--s-muted); }
+
+	.dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+	.dl-card { background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 14px; padding: clamp(22px, 2.8vw, 28px); display: flex; flex-direction: column; gap: 14px; }
+	.dl-card h3 { font-size: 22px; font-weight: 700; }
+	.dl-sub { margin: 0; font-size: 15px; color: var(--s-ink-2); }
+	.dl-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+	.dl-hint { margin: auto 0 0; font-size: 13.5px; color: var(--s-muted); }
+	.dl-hint code { font-family: var(--s-mono); font-size: 12.5px; color: var(--s-ink-2); }
+	.dl-footer { margin-top: 24px; font-size: 14px; color: var(--s-muted); }
+
+	.faq-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 36px; }
+	.faq-item { border-top: 1px solid var(--s-line); padding-top: 20px; }
+	.faq-item h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; }
+	.faq-item p { margin: 0; font-size: 15.5px; color: var(--s-ink-2); }
+	.aside { margin-top: 28px; color: var(--s-muted); }
+
+	.closing { text-align: center; }
+	.closing h2 { margin: 0 auto; max-width: 18ch; font-size: clamp(2.2rem, 4.8vw, 4rem); }
+	.closing .actions { justify-content: center; margin-top: 30px; }
+	.closing .big { padding: 16px 28px; font-size: 16px; border-radius: 10px; }
+	.needs { margin: 32px auto 0; max-width: 38em; color: var(--s-muted); font-size: 15px; }
+
+	@media (max-width: 960px) {
+		.steps, .cost-grid, .dl-grid, .faq-list, .prop { grid-template-columns: 1fr; }
+	}
+</style>

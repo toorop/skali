@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<style>
+		* { box-sizing: border-box; }
+		html, body {
+			margin: 0;
+			width: 1200px;
+			height: 630px;
+			overflow: hidden;
+			background: radial-gradient(circle at 82% 24%, rgba(245, 158, 11, 0.22), transparent 46%),
+				radial-gradient(circle at 12% 92%, rgba(251, 191, 36, 0.12), transparent 44%),
+				linear-gradient(135deg, #141720 0%, #0b0c0f 100%);
+			color: #f3f4f6;
+			font-family: 'Hanken Grotesk', 'Inter', system-ui, -apple-system, sans-serif;
+			-webkit-font-smoothing: antialiased;
+		}
+		.frame {
+			width: 100%;
+			height: 100%;
+			padding: 64px 72px;
+			display: flex;
+			flex-direction: column;
+			justify-content: space-between;
+			border: 1px solid rgba(255, 255, 255, 0.06);
+		}
+		.top {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+		}
+		.brand {
+			display: flex;
+			align-items: center;
+			gap: 18px;
+		}
+		.brand svg { width: 64px; height: 64px; }
+		.brand span { font-size: 38px; font-weight: 800; letter-spacing: -0.03em; }
+		.pill {
+			font-size: 18px;
+			font-weight: 700;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+			color: #fbbf24;
+			background: rgba(245, 158, 11, 0.14);
+			border: 1px solid rgba(245, 158, 11, 0.4);
+			padding: 10px 18px;
+			border-radius: 999px;
+		}
+		.hero h1 {
+			margin: 0;
+			font-size: 66px;
+			line-height: 1.08;
+			font-weight: 800;
+			letter-spacing: -0.035em;
+			max-width: 24ch;
+		}
+		.hero h1 em {
+			font-style: normal;
+			color: #fbbf24;
+		}
+		.hero p {
+			margin: 26px 0 0;
+			font-size: 27px;
+			line-height: 1.45;
+			color: #c5ccd6;
+			max-width: 44ch;
+		}
+		.bottom {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			border-top: 1px solid #262b38;
+			padding-top: 24px;
+			font-size: 22px;
+			color: #949eae;
+		}
+		.stats {
+			display: flex;
+			gap: 32px;
+			font-weight: 600;
+			color: #f3f4f6;
+		}
+		.stats span { color: #fbbf24; }
+	</style>
+</head>
+<body>
+	<div class="frame">
+		<div class="top">
+			<div class="brand">
+				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+					<defs>
+						<linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+							<stop offset="0%" stop-color="#171A21"/>
+							<stop offset="100%" stop-color="#0E1015"/>
+						</linearGradient>
+						<linearGradient id="amber" x1="0%" y1="0%" x2="100%" y2="100%">
+							<stop offset="0%" stop-color="#FBBF24"/>
+							<stop offset="100%" stop-color="#F59E0B"/>
+						</linearGradient>
+						<clipPath id="roof-cut"><rect x="0" y="108" width="512" height="404"/></clipPath>
+					</defs>
+					<rect width="512" height="512" rx="112" fill="url(#bg)"/>
+					<rect x="3" y="3" width="506" height="506" rx="109" fill="none" stroke="#282D3A" stroke-width="4"/>
+					<g clip-path="url(#roof-cut)" fill="none" stroke="#F3F4F6" stroke-width="25" stroke-linecap="butt">
+						<line x1="304" y1="100" x2="102" y2="302"/>
+						<line x1="208" y1="100" x2="410" y2="302"/>
+					</g>
+					<path d="M 146 256 L 146 388 L 366 388 L 366 256" fill="none" stroke="#F3F4F6" stroke-width="25" stroke-linecap="butt" stroke-linejoin="miter"/>
+					<path d="M 222 252 C 222 243 231.5 237.5 239.5 242 L 307.5 282 C 315.2 286.5 315.2 297.5 307.5 302 L 239.5 342 C 231.5 346.5 222 341 222 332 Z" fill="url(#amber)"/>
+				</svg>
+				<span>Skali</span>
+			</div>
+			<div class="pill">MIT Open Source · 100% Cloudflare</div>
+		</div>
+		<div class="hero">
+			<h1>Your own video platform.<br /><em>Zero ads. Zero egress.</em></h1>
+			<p>1-click deploy to your Cloudflare account, local GPU HLS encoding, and zero cookie banners.</p>
+		</div>
+		<div class="bottom">
+			<div class="stats">
+				<div><span>$0</span>/TB egress</div>
+				<div><span>0</span> tracking cookies</div>
+				<div><span>Win · macOS · Linux</span></div>
+			</div>
+			<div>skali.dppst.com</div>
+		</div>
+	</div>
+</body>
+</html>

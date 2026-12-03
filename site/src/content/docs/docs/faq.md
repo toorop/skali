@@ -1,0 +1,39 @@
+---
+title: Frequently asked questions
+description: Answers to common questions about Cloudflare costs, languages, code signing, Linux Wayland, and Skali's roadmap.
+---
+
+## Costs & Cloudflare
+
+### Is Skali really free?
+Yes. Skali is released under the **MIT licence**: free to use, modify, and self-host for personal, family, community, or commercial projects. Your only infrastructure cost is whatever you consume on your own Cloudflare account.
+
+### Why does Cloudflare ask for a credit card to activate R2?
+Cloudflare requires a payment method on file to enable R2 Object Storage (to prevent abuse), even when your usage stays within the free tier (**10 GB storage/month, 1M Class A writes, 10M Class B reads, $0 egress**). Above 10 GB, storage is $0.015 per GB per month, and bandwidth remains $0.
+
+### Do I need to buy a domain name?
+No. You can deploy Skali on your free `*.workers.dev` subdomain and open `/admin` in one click from the Skali app. Adding a custom domain (like `video.yourdomain.com`) is optional and unlocks branded URLs plus automatic Cloudflare Email Service for Magic Links.
+
+## Languages
+
+### Which languages are supported?
+Both the Skali web platform and the desktop app ship in **English** and **French** in v1.0.
+
+### Can you add my language?
+Yes! New languages are prioritized directly from community requests. [Open an issue on GitHub](https://github.com/toorop/skali/issues) mentioning the language you would like (and let us know if you want to help review translations).
+
+## Security & OS warnings
+
+### Why do Windows SmartScreen or macOS Gatekeeper show a warning?
+Paid code-signing certificates and Apple Developer notarization cost recurring annual fees, and Skali v1.0 is an independent, unfunded MIT open-source project. Every release is built transparently in public GitHub Actions workflows from the open source code and ships with `SHA256SUMS.txt`. See [Download &amp; install](/docs/install/) for the exact first-launch steps on Windows and macOS Sequoia.
+
+## Usage & troubleshooting
+
+### Why can't I upload raw 4K files straight from a browser?
+Encoding 4K multi-bitrate HLS inside a browser is slow and unreliable, and doing it on a cloud server requires expensive 24/7 transcoding infrastructure. By encoding once locally in the lightweight Rust app (using your GPU), your videos upload cleanly, play everywhere, and cost $0 in cloud transcoding.
+
+### Drag-and-drop isn't working on Linux Wayland. What should I do?
+Some Wayland compositors restrict file drag-and-drop with `winit`. In Skali, you can copy files in your file manager and press **`Ctrl+V`** directly inside Skali, click **Add videos**, pass file paths as CLI arguments, or start Skali under XWayland (`WAYLAND_DISPLAY=""`).
+
+### Where do I report a bug?
+Click **Report a bug** directly in `/admin` or in the Skali app's log panel. It prepares a clean diagnostic report with all secrets automatically redacted. You can also open an issue directly on [GitHub](https://github.com/toorop/skali/issues).

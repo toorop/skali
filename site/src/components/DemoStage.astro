@@ -1,0 +1,120 @@
+---
+import { DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
+---
+
+<div class="stage">
+	<div class="window">
+		<div class="chrome" aria-hidden="true">
+			<span class="dots"><i></i><i></i><i></i></span>
+			<span class="url">{DEMO_VIDEO_EMBED_URL ? 'video.dppst.com · Live Skali embed' : 'your-domain.com · Powered by Skali on Cloudflare'}</span>
+			<span class="badge">Zero cookies</span>
+		</div>
+
+		{DEMO_VIDEO_EMBED_URL ? (
+			<div class="video-box">
+				<iframe
+					src={DEMO_VIDEO_EMBED_URL}
+					title={DEMO_VIDEO_TITLE}
+					allow="fullscreen; autoplay; picture-in-picture"
+					allowfullscreen
+					loading="eager"
+					referrerpolicy="strict-origin-when-cross-origin"
+				></iframe>
+			</div>
+		) : (
+			<div class="cinema-preview" role="region" aria-label="Skali platform architecture preview">
+				<div class="preview-left">
+					<div class="eyebrow">Your private hall · No ads · No algorithms</div>
+					<div class="mock-player">
+						<div class="mock-glow"></div>
+						<div class="mock-play" aria-hidden="true">
+							<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"></path></svg>
+						</div>
+						<div class="mock-hud">
+							<div class="mock-bar"><span></span></div>
+							<div class="mock-meta">
+								<span>HLS fMP4 · 4K / 1080p / 720p</span>
+								<span>AirPlay · Chromecast · Chapters</span>
+							</div>
+						</div>
+					</div>
+				</div>
+				<div class="preview-right">
+					<div class="stack-card">
+						<span class="tag">Desktop &amp; CLI (Rust)</span>
+						<strong>Encode locally (GPU or CPU)</strong>
+						<p>Hardware acceleration (NVENC, VA-API, VideoToolbox, QSV, AMF) or standard CPU encoding. Parallel resumable upload straight to R2.</p>
+					</div>
+					<div class="stack-card">
+						<span class="tag">Cloudflare Edge</span>
+						<strong>1 Worker · 1 D1 · 1 private R2</strong>
+						<p>Stateless HMAC-SHA256 streaming tokens, zero D1 reads per HLS segment, global edge caching on public embeds.</p>
+					</div>
+					<div class="stack-card">
+						<span class="tag">Access Control</span>
+						<strong>4 modes + revocable links</strong>
+						<p>Draft, Private, Restricted (groups &amp; invited accounts), or Public with clean <code>&lt;iframe&gt;</code> embeds.</p>
+					</div>
+				</div>
+			</div>
+		)}
+	</div>
+
+	<div class="readout">
+		<div class="readout-note">
+			{DEMO_VIDEO_EMBED_URL
+				? 'This video is served directly by a real Skali instance on Cloudflare R2, with no YouTube, no Vimeo, and no third-party tracker.'
+				: 'Deployed on your own Cloudflare account in one click from the Skali app. No server, no Docker, no terminal required.'}
+		</div>
+		<dl class="facts">
+			<div><dt>Storage</dt><dd>$0.015 / GB</dd></div>
+			<div><dt>Egress</dt><dd>$0 / TB</dd></div>
+			<div><dt>Cookies</dt><dd>0 tracking</dd></div>
+			<div><dt>Licence</dt><dd>MIT</dd></div>
+		</dl>
+	</div>
+</div>
+
+<style>
+	.stage { max-width: 1120px; margin: 0 auto; }
+	.window { border-radius: 14px; overflow: hidden; background: #0d0f14; border: 1px solid var(--s-line); box-shadow: 0 28px 70px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.03); }
+	.chrome { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: #141720; border-bottom: 1px solid var(--s-line); font-size: 13px; color: var(--s-muted); }
+	.dots { display: flex; gap: 6px; }
+	.dots i { width: 10px; height: 10px; border-radius: 50%; background: #2c3345; display: block; }
+	.url { font-family: var(--s-mono); font-size: 12px; color: var(--s-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.badge { display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--s-amber-hi); background: var(--s-amber-dim); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 999px; padding: 7px 10px 5px; white-space: nowrap; }
+
+	.video-box { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+	.video-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
+	.cinema-preview { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 20px; padding: clamp(18px, 2.5vw, 28px); background: radial-gradient(circle at 22% 18%, rgba(245, 158, 11, 0.12), transparent 52%), #0d0f14; }
+	.preview-left { display: flex; flex-direction: column; gap: 12px; }
+	.eyebrow { font-size: 13px; font-weight: 600; color: var(--s-amber-hi); letter-spacing: 0.01em; }
+	.mock-player { position: relative; flex: 1; min-height: 280px; border-radius: 10px; border: 1px solid var(--s-line); background: linear-gradient(155deg, #171b26 0%, #0b0c10 100%); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+	.mock-glow { position: absolute; width: 280px; height: 280px; border-radius: 50%; background: radial-gradient(circle, rgba(245, 158, 11, 0.2), transparent 68%); pointer-events: none; }
+	.mock-play { position: relative; width: 68px; height: 68px; border-radius: 50%; background: linear-gradient(135deg, #fbbf24, #f59e0b); color: #0b0c0f; display: grid; place-items: center; box-shadow: 0 12px 32px rgba(245, 158, 11, 0.35); }
+	.mock-play svg { width: 30px; height: 30px; margin-left: 3px; }
+	.mock-hud { position: absolute; inset: auto 16px 14px 16px; display: grid; gap: 8px; }
+	.mock-bar { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+	.mock-bar span { display: block; width: 38%; height: 100%; background: var(--s-amber); border-radius: 999px; }
+	.mock-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--s-muted); font-family: var(--s-mono); }
+
+	.preview-right { display: grid; gap: 12px; }
+	.stack-card { background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 10px; padding: 14px 16px; }
+	.tag { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--s-amber-hi); margin-bottom: 4px; }
+	.stack-card strong { display: block; font-size: 16px; color: var(--s-ink); margin-bottom: 4px; }
+	.stack-card p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--s-ink-2); }
+	.stack-card code { font-family: var(--s-mono); font-size: 12px; color: var(--s-ink); }
+
+	.readout { margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 16px 32px; background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 10px; padding: 14px 18px; }
+	.readout-note { font-size: 14px; color: var(--s-ink-2); }
+	.facts { flex: none; margin: 0; display: flex; gap: 12px 28px; }
+	.facts dt { font-size: 12px; color: var(--s-muted); }
+	.facts dd { margin: 2px 0 0; font-size: 15px; font-weight: 600; color: var(--s-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+	@media (max-width: 860px) {
+		.cinema-preview { grid-template-columns: 1fr; }
+		.readout { flex-direction: column; align-items: flex-start; }
+		.facts { flex-wrap: wrap; }
+	}
+</style>

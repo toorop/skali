@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keeps apps/web/package.json, apps/web/src/worker/version.ts, and apps/desktop/Cargo.toml in sync.
+# Keeps apps/web/package.json, apps/web/src/worker/version.ts, apps/desktop/Cargo.toml,
+# and site/src/lib/downloads.ts in sync.
 # Usage: ./scripts/bump-version.sh 1.0.0
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,6 +45,19 @@ cargo_txt, count = re.subn(
 )
 assert count == 1, "Could not locate [workspace.package] version in apps/desktop/Cargo.toml"
 cargo_path.write_text(cargo_txt)
+
+# 4. site/src/lib/downloads.ts (SKALI_VERSION)
+site_dl_path = root / "site/src/lib/downloads.ts"
+if site_dl_path.exists():
+    dl_txt = site_dl_path.read_text()
+    dl_txt, dl_count = re.subn(
+        r"(export const SKALI_VERSION = ')[^']+(';)",
+        rf"\g<1>{ver}\g<2>",
+        dl_txt,
+        count=1,
+    )
+    assert dl_count == 1, "Could not locate SKALI_VERSION in site/src/lib/downloads.ts"
+    site_dl_path.write_text(dl_txt)
 
 print(f"Updated all Skali version files to {ver}")
 PY

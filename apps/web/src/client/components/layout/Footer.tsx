@@ -32,7 +32,7 @@ export function Footer() {
             ·
           </span>
           <a
-            href="https://github.com/toorop/skali"
+            href="https://skali.dppst.com"
             target="_blank"
             rel="noopener"
             className="transition hover:text-[var(--fg)]"

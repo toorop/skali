@@ -1,0 +1,30 @@
+---
+import Logo from './Logo.astro';
+import { GITHUB_REPO } from '../lib/downloads';
+---
+
+<header class="top">
+	<div class="wrap">
+		<a class="brand" href="/"><Logo />Skali</a>
+		<nav aria-label="Main">
+			<a href="/docs/">Docs</a>
+			<a href="/youtube-alternative/">YouTube alternative</a>
+			<a href="/skali-vs-vimeo-youtube/">Cost comparison</a>
+			<a href="/about/">About</a>
+			<a href={GITHUB_REPO}>GitHub</a>
+			<a class="btn btn-solid" href="/#download">Download</a>
+		</nav>
+	</div>
+</header>
+
+<style>
+	.top { border-bottom: 1px solid rgba(38, 43, 56, 0.7); background: rgba(17, 19, 24, 0.92); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 30; }
+	.top .wrap { display: flex; align-items: center; height: 64px; gap: 28px; }
+	.brand { display: flex; align-items: center; gap: 10px; color: var(--s-ink); text-decoration: none; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
+	.brand :global(svg) { width: 30px; height: 27px; }
+	nav { margin-left: auto; display: flex; align-items: center; gap: 24px; font-size: 15px; }
+	nav a { text-decoration: none; color: var(--s-ink-2); }
+	nav a:hover { color: var(--s-ink); }
+	nav a.btn-solid { color: #0b0c0f; padding: 10px 16px; }
+	@media (max-width: 760px) { nav a:not(.btn) { display: none; } }
+</style>

@@ -1,0 +1,75 @@
+---
+// Layout for standalone long-form pages (comparisons, About, Legal, Terms) written in Markdown.
+import Base from './Base.astro';
+
+interface Frontmatter {
+	title: string;
+	metaTitle?: string;
+	description: string;
+	updated: string | Date;
+	kind?: 'article' | 'about' | 'legal';
+}
+const { frontmatter } = Astro.props as { frontmatter: Frontmatter };
+const url = new URL(Astro.url.pathname, Astro.site).href;
+const updated = new Date(frontmatter.updated as string);
+const updatedIso = updated.toISOString().slice(0, 10);
+const updatedText = updated.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const author = { '@type': 'Person', name: 'Stéphane Depierrepont', url: 'https://skali.dppst.com/about/' };
+
+const jsonLd = [
+	frontmatter.kind === 'about'
+		? { '@context': 'https://schema.org', '@type': 'ProfilePage', url, mainEntity: { ...author, sameAs: ['https://github.com/toorop', 'https://dppst.com/'] } }
+		: frontmatter.kind === 'legal'
+			? { '@context': 'https://schema.org', '@type': 'WebPage', name: frontmatter.title, url, dateModified: updatedIso }
+			: { '@context': 'https://schema.org', '@type': 'Article', headline: frontmatter.title, description: frontmatter.description, url, dateModified: updatedIso, author },
+	{
+		'@context': 'https://schema.org',
+		'@type': 'BreadcrumbList',
+		itemListElement: [
+			{ '@type': 'ListItem', position: 1, name: 'Skali', item: 'https://skali.dppst.com/' },
+			{ '@type': 'ListItem', position: 2, name: frontmatter.title, item: url },
+		],
+	},
+];
+---
+
+<Base title={frontmatter.metaTitle ?? `${frontmatter.title} | Skali`} description={frontmatter.description} jsonLd={jsonLd}>
+	<article class="wrap article">
+		<h1>{frontmatter.title}</h1>
+		<p class="updated">Last updated {updatedText}</p>
+		<div class="prose"><slot /></div>
+		{frontmatter.kind !== 'legal' && (
+			<aside class="cta">
+				<div>
+					<p>Own your video platform.</p>
+					<span>Free, MIT-licensed, and 1-click deployable to Cloudflare.</span>
+				</div>
+				<a class="btn btn-solid" href="/#download">Download Skali</a>
+			</aside>
+		)}
+	</article>
+</Base>
+
+<style>
+	.article { max-width: calc(46rem + 2 * clamp(16px, 4vw, 48px)); padding-top: clamp(48px, 7vw, 88px); padding-bottom: clamp(64px, 8vw, 104px); }
+	h1 { font-size: clamp(2.2rem, 4.4vw, 3.4rem); line-height: 1.04; font-weight: 800; letter-spacing: -0.035em; }
+	.updated { margin: 14px 0 40px; font-size: 14px; color: var(--s-muted); }
+	.prose { font-size: 18px; line-height: 1.72; }
+	.prose :global(p) { margin: 0 0 18px; }
+	.prose :global(> p:first-child) { font-size: 20px; line-height: 1.55; color: var(--s-ink); }
+	.prose :global(h2) { font-size: 28px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.15; margin: 52px 0 14px; }
+	.prose :global(h3) { font-size: 20px; font-weight: 600; margin: 32px 0 8px; }
+	.prose :global(ul), .prose :global(ol) { margin: 0 0 18px; padding-left: 1.3em; }
+	.prose :global(li) { margin-bottom: 6px; }
+	.prose :global(li::marker) { color: var(--s-amber); }
+	.prose :global(strong) { color: var(--s-ink); font-weight: 600; }
+	.prose :global(table) { width: 100%; border-collapse: collapse; font-size: 16px; margin: 12px 0 28px; display: block; overflow-x: auto; }
+	.prose :global(th), .prose :global(td) { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--s-line); vertical-align: top; }
+	.prose :global(thead th) { font-size: 14px; color: var(--s-muted); font-weight: 600; }
+	.prose :global(code) { background: var(--s-field); border: 1px solid var(--s-line); border-radius: 6px; padding: 0.1em 0.45em; font-family: var(--s-mono); font-size: 0.88em; color: var(--s-ink); }
+	.prose :global(blockquote) { margin: 24px 0; padding: 14px 20px; border-left: 2px solid var(--s-amber); background: var(--s-panel); border-radius: 0 10px 10px 0; }
+	.prose :global(blockquote p) { margin: 0; }
+	.cta { margin-top: 56px; padding: 28px; border: 1px solid var(--s-line); border-radius: 14px; background: var(--s-panel); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+	.cta p { margin: 0; color: var(--s-ink); font-size: 20px; font-weight: 700; }
+	.cta span { display: block; margin-top: 4px; font-size: 15px; color: var(--s-muted); }
+</style>

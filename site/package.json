@@ -1,0 +1,19 @@
+{
+  "name": "skali-site",
+  "private": true,
+  "type": "module",
+  "description": "The Skali website: landing page and documentation (skali.dppst.com).",
+  "license": "MIT",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.42.10",
+    "@fontsource-variable/hanken-grotesk": "5.3.0",
+    "astro": "7.4.10",
+    "sharp": "0.35.5"
+  }
+}

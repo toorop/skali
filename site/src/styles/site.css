@@ -1,0 +1,18 @@
+/* Base styles of the pages outside the docs. */
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: dark; scroll-behavior: smooth; }
+body { margin: 0; background: var(--s-bg); color: var(--s-ink-2); font: 400 17px/1.6 var(--s-sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--s-ink); text-underline-offset: 3px; text-decoration-color: var(--s-line-hi); }
+a:hover { text-decoration-color: var(--s-amber-hi); }
+:focus-visible { outline: 2px solid var(--s-amber-hi); outline-offset: 3px; }
+img { max-width: 100%; }
+h1, h2, h3, h4 { color: var(--s-ink); margin: 0; }
+.wrap { max-width: 1280px; margin: 0 auto; padding-inline: clamp(16px, 4vw, 48px); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 20px; border-radius: 9px; font: 600 15px/1 var(--s-sans); text-decoration: none; border: 1px solid transparent; transition: background 0.15s, border-color 0.15s, transform 0.1s; cursor: pointer; }
+.btn-solid { background: var(--s-amber); color: #0b0c0f; }
+.btn-solid:hover { background: var(--s-amber-hi); }
+.btn-line { border-color: var(--s-line-hi); color: var(--s-ink); background: transparent; }
+.btn-line:hover { border-color: var(--s-muted); background: rgba(255, 255, 255, 0.03); }
+.skip { position: absolute; left: -9999px; top: 8px; z-index: 50; background: var(--s-amber); color: #0b0c0f; font-weight: 600; padding: 8px 12px; border-radius: 6px; }
+.skip:focus { left: 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
