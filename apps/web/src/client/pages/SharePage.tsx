@@ -48,14 +48,14 @@ export function SharePage() {
 
   if (!colData) {
     return (
-      <main className="mx-auto max-w-[1680px] px-4 py-12 text-sm text-[var(--muted)]">
+      <main className="mx-auto max-w-[1800px] px-4 py-12 text-sm text-[var(--muted)]">
         {t('common.loading')}
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1800px] px-4 py-6 sm:px-6">
       <div className="mb-6">
         <p className="text-xs uppercase tracking-wider text-[var(--muted)]">
           {t('share.collectionTitle')}

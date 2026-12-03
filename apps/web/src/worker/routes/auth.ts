@@ -14,6 +14,7 @@ import {
   SESSION_TTL_SEC,
 } from '../services/auth';
 import { sendMagicLinkEmail } from '../services/email';
+import { SKALI_VERSION } from '../version';
 
 export const authRoutes = new Hono<AppBindings>();
 
@@ -127,6 +128,13 @@ authRoutes.get('/me', async (c) => {
       user,
       authMethod: c.get('authMethod'),
       draftsCount,
+      system:
+        user?.role === 'admin'
+          ? {
+              webVersion: SKALI_VERSION,
+              lastDesktopVersion: settingsMap.last_desktop_version || null,
+            }
+          : undefined,
       site: {
         name: settingsMap.site_name || c.env.SITE_NAME || 'Skali',
         defaultLocale: (settingsMap.default_locale as 'fr' | 'en') || 'fr',

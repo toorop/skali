@@ -14,11 +14,40 @@ pub enum Language {
     En,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CloudflareDeploymentMeta {
+    pub account_id: String,
+    pub script_name: String,
+    pub d1_database_id: String,
+    pub d1_database_name: String,
+    pub r2_bucket_name: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub custom_domain: Option<String>,
+    #[serde(default)]
+    pub admin_email: String,
+    #[serde(default)]
+    pub site_name: String,
+    #[serde(default)]
+    pub enable_email_binding: bool,
+    #[serde(default)]
+    pub deployed_web_version: Option<String>,
+    #[serde(default)]
+    pub previous_web_version: Option<String>,
+    #[serde(default)]
+    pub current_cf_version_id: Option<String>,
+    #[serde(default)]
+    pub previous_cf_version_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceConfig {
     pub name: String,
     pub base_url: String,
     pub api_key: String,
+    #[serde(default)]
+    pub cloudflare: Option<CloudflareDeploymentMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +72,8 @@ pub struct AppConfig {
     pub upload_concurrency: usize,
     #[serde(default)]
     pub debug_log_to_file: bool,
+    #[serde(default)]
+    pub cloudflare_api_token: Option<String>,
 }
 
 fn default_upload_concurrency() -> usize {
@@ -62,6 +93,7 @@ impl Default for AppConfig {
             instances: Vec::new(),
             upload_concurrency: default_upload_concurrency(),
             debug_log_to_file: false,
+            cloudflare_api_token: None,
         }
     }
 }

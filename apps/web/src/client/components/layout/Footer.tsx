@@ -23,7 +23,7 @@ export function Footer() {
 
   return (
     <footer className="mt-12 border-t border-[var(--border)]/60">
-      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-4 text-xs text-[var(--muted)] sm:px-6">
+      <div className="mx-auto flex max-w-[1800px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-4 text-xs text-[var(--muted)] sm:px-6">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>
             © {year} {ownerLabel}

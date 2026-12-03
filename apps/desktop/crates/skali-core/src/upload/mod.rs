@@ -319,10 +319,32 @@ pub struct CompleteUploadResponse {
     pub admin_edit_url: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthInfo {
+    pub status: String,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MagicLoginResponse {
+    login_url: String,
+}
+
 impl SkaliClient {
     pub fn from_instance(inst: &InstanceConfig) -> Result<Self> {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        let client_header = format!("desktop/{}", crate::updates::APP_VERSION);
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(&client_header) {
+            default_headers.insert("x-skali-client", val);
+        }
         let http = reqwest::Client::builder()
-            .user_agent("skali-client/0.1")
+            .user_agent(format!("Skali/{}", crate::updates::APP_VERSION))
+            .default_headers(default_headers)
             .timeout(Duration::from_secs(120))
             .build()?;
         Ok(Self {
@@ -330,6 +352,37 @@ impl SkaliClient {
             api_key: inst.api_key.clone(),
             http,
         })
+    }
+
+    pub async fn health(&self) -> Result<HealthInfo> {
+        let resp = self
+            .http
+            .get(format!("{}/api/health", self.base_url))
+            .send()
+            .await
+            .context("Could not reach Skali instance")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Health check returned HTTP {}", resp.status());
+        }
+        let env: ApiEnvelope<HealthInfo> = resp.json().await?;
+        Ok(env.data)
+    }
+
+    pub async fn create_admin_magic_login(&self) -> Result<String> {
+        let resp = self
+            .http
+            .post(format!("{}/api/admin/magic-login", self.base_url))
+            .bearer_auth(&self.api_key)
+            .send()
+            .await
+            .context("Could not request admin login link")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Admin magic login failed ({status}): {body}");
+        }
+        let env: ApiEnvelope<MagicLoginResponse> = resp.json().await?;
+        Ok(env.data.login_url)
     }
 
     pub async fn test_connection(&self) -> Result<AuthMeData> {

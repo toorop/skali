@@ -235,14 +235,14 @@ export function VideoCard({ video, shareToken }: VideoCardProps) {
         )}
 
         {video.durationSec > 0 && (
-          <span className="absolute right-2 bottom-2 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white">
+          <span className="absolute right-2 bottom-2 rounded bg-black/80 px-1.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-white">
             {formatDuration(video.durationSec)}
           </span>
         )}
 
         {video.visibility !== 'public' && (
           <span
-            className="absolute top-2 left-2 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white/90"
+            className="absolute top-2 left-2 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[0.625rem] font-medium text-white/90"
             title={t(`visibility.${video.visibility}`)}
           >
             {video.visibility === 'restricted' ? (
@@ -254,7 +254,7 @@ export function VideoCard({ video, shareToken }: VideoCardProps) {
           </span>
         )}
         {video.visibility === 'public' && video.height >= 2160 && (
-          <span className="absolute top-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white/90">
+          <span className="absolute top-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[0.625rem] font-medium text-white/90">
             4K
           </span>
         )}

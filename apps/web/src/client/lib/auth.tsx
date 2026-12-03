@@ -1,10 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiRequest } from './api';
-import type { SiteInfo, UserInfo } from './types';
+import type { SiteInfo, SystemVersionInfo, UserInfo } from './types';
 
 interface AuthContextValue {
   user: UserInfo | null;
   site: SiteInfo;
+  system: SystemVersionInfo | null;
   draftsCount: number;
   loading: boolean;
   refresh: () => Promise<void>;
@@ -23,6 +24,7 @@ const EMPTY_LEGAL = {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
+  const [system, setSystem] = useState<SystemVersionInfo | null>(null);
   const [draftsCount, setDraftsCount] = useState(0);
   const [site, setSite] = useState<SiteInfo>({
     name: 'Skali',
@@ -37,9 +39,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const data = await apiRequest<{
         user: UserInfo | null;
         site: SiteInfo;
+        system?: SystemVersionInfo;
         draftsCount?: number;
       }>('/api/auth/me');
       setUser(data.user);
+      setSystem(data.system ?? null);
       setSite({
         ...data.site,
         legal: { ...EMPTY_LEGAL, ...(data.site.legal ?? {}) },
@@ -47,6 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setDraftsCount(data.draftsCount ?? 0);
     } catch {
       setUser(null);
+      setSystem(null);
       setDraftsCount(0);
     } finally {
       setLoading(false);
@@ -60,11 +65,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     await apiRequest('/api/auth/logout', { method: 'POST' });
     setUser(null);
+    setSystem(null);
     setDraftsCount(0);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, site, draftsCount, loading, refresh, logout }}>
+    <AuthContext.Provider value={{ user, site, system, draftsCount, loading, refresh, logout }}>
       {children}
     </AuthContext.Provider>
   );

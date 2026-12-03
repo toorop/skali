@@ -23,6 +23,11 @@ export interface SiteInfo {
   legal: SiteLegalInfo;
 }
 
+export interface SystemVersionInfo {
+  webVersion: string;
+  lastDesktopVersion: string | null;
+}
+
 export interface VideoSummary {
   id: string;
   title: string;

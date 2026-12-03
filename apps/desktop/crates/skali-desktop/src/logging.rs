@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -6,8 +7,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tracing_subscriber::fmt::MakeWriter;
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024; // 5 MiB simple cap
+const MAX_RING_LINES: usize = 120;
 
 static FILE_LOG_ENABLED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static RECENT_LINES: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn ring() -> &'static Mutex<VecDeque<String>> {
+    RECENT_LINES.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_RING_LINES)))
+}
+
+/// Returns recent sanitized log lines kept in memory for 1-click bug reports.
+pub fn recent_logs_sanitized() -> String {
+    let raw = if let Ok(guard) = ring().lock() {
+        guard.iter().cloned().collect::<Vec<_>>().join("\n")
+    } else {
+        String::new()
+    };
+    skali_core::updates::sanitize_diagnostics(&raw)
+}
+
+/// Appends a user-visible deploy/update log line into the in-memory ring buffer.
+pub fn push_diagnostic_line(line: &str) {
+    if let Ok(mut guard) = ring().lock() {
+        if guard.len() >= MAX_RING_LINES {
+            guard.pop_front();
+        }
+        guard.push_back(
+            skali_core::updates::sanitize_diagnostics(line)
+                .trim_end()
+                .to_string(),
+        );
+    }
+}
 
 /// Initializes `tracing_subscriber` with stdout/stderr output by default,
 /// plus optional live-toggleable file logging (zero disk writes unless enabled).
@@ -72,6 +103,18 @@ struct TeeWriter {
 impl Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ = self.stderr.write_all(buf);
+        if let Ok(text) = std::str::from_utf8(buf)
+            && let Ok(mut guard) = ring().lock()
+        {
+            for line in text.lines() {
+                if !line.trim().is_empty() {
+                    if guard.len() >= MAX_RING_LINES {
+                        guard.pop_front();
+                    }
+                    guard.push_back(line.to_string());
+                }
+            }
+        }
         if self.file_enabled
             && let Some(path) = &self.file_path
             && let Ok(_guard) = self.file_lock.lock()

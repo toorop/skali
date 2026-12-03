@@ -49,11 +49,12 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     adminCookie = await loginAs('admin@test.local');
   });
 
-  it('health endpoint responds ok', async () => {
+  it('health endpoint responds ok with version', async () => {
     const res = await SELF.fetch('http://localhost/api/health');
     expect(res.status).toBe(200);
-    const json = (await res.json()) as { data: { status: string } };
+    const json = (await res.json()) as { data: { status: string; version: string } };
     expect(json.data.status).toBe('ok');
+    expect(json.data.version).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it('magic link enforces one-time use and neutral allowlist response', async () => {
@@ -94,12 +95,13 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     apiKeyRaw = keyJson.data.apiKey.rawKey;
     expect(apiKeyRaw.startsWith('skl_')).toBe(true);
 
-    // 2. Init upload using Bearer API key
+    // 2. Init upload using Bearer API key + X-Skali-Client desktop version tracking
     const initRes = await SELF.fetch('http://localhost/api/uploads/init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKeyRaw}`,
+        'X-Skali-Client': 'desktop/0.1.0',
       },
       body: JSON.stringify({
         title: 'Vacances Bretagne 2025',
@@ -501,6 +503,23 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
       await SELF.fetch('http://localhost/api/videos?sort=views_desc')
     ).json()) as { data: { videos: Array<{ id: string; viewsCount: number }> } };
     expect(listByViews.data.videos[0]?.viewsCount).toBe(3);
+
+    // Verify 1-click admin magic-login + tracked desktop version in /api/auth/me
+    const magicLoginRes = await SELF.fetch('http://localhost/api/admin/magic-login', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKeyRaw}` },
+    });
+    expect(magicLoginRes.status).toBe(200);
+    const magicLoginJson = (await magicLoginRes.json()) as { data: { loginUrl: string } };
+    expect(magicLoginJson.data.loginUrl).toContain('/api/auth/verify?token=');
+
+    const adminMe = (await (
+      await SELF.fetch('http://localhost/api/auth/me', { headers: { Cookie: adminCookie } })
+    ).json()) as {
+      data: { system?: { webVersion: string; lastDesktopVersion: string | null } };
+    };
+    expect(adminMe.data.system?.webVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(adminMe.data.system?.lastDesktopVersion).toBe('0.1.0');
 
     // 12. Delete video cleans up R2 & FTS5
     const delRes = await SELF.fetch(`http://localhost/api/admin/videos/${videoId}`, {

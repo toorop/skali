@@ -16,11 +16,14 @@ import { videoRoutes } from './routes/videos';
 import { resolveShareLink } from './services/access';
 import { injectOpenGraph } from './services/og';
 import { buildMediaUrl, issueMediaToken } from './services/playback';
+import { SKALI_VERSION } from './version';
 
 export const app = new Hono<AppBindings>();
 
-// Health check
-app.get('/api/health', (c) => c.json({ data: { status: 'ok', service: 'skali' } }));
+// Health check (exposes running web version for Skali Desktop update checker)
+app.get('/api/health', (c) =>
+  c.json({ data: { status: 'ok', service: 'skali', version: SKALI_VERSION } }),
+);
 
 // Stateless HMAC media streaming (0 D1 queries — intentionally mounted before dbAndAuthMiddleware)
 app.route('/media', mediaRoutes);

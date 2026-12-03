@@ -31,6 +31,17 @@
   }
 }
 
+html {
+  /* Comfortable cinema-grade UI scale across mobile (~112.5%) and wide/HiDPI desktops (~117.5%) */
+  font-size: 112.5%;
+}
+
+@media (min-width: 768px) {
+  html {
+    font-size: 117.5%;
+  }
+}
+
 html,
 body,
 #root {

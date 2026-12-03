@@ -3,6 +3,10 @@ use iced::futures::channel::mpsc;
 use iced::futures::stream::Stream;
 use iced::stream;
 use skali_core::config::InstanceConfig;
+use skali_core::deploy::{
+    BundleSource, DeployEvent, DeployNewParams, DeployResult, deploy_new_instance,
+    rollback_instance, update_instance,
+};
 use skali_core::encode::HwAccelPreference;
 use skali_core::ffmpeg::{DownloadProgress, FfmpegBins, download_managed_ffmpeg};
 use skali_core::import::{YtdlpBin, download_managed_ytdlp};
@@ -91,6 +95,73 @@ pub fn download_ytdlp_stream() -> impl Stream<Item = YtdlpDownloadEvent> {
             .await
             .map_err(|e| e.to_string());
             let _ = sender.send(YtdlpDownloadEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum DeployStreamEvent {
+    Progress(DeployEvent),
+    Done(Result<Box<DeployResult>, String>),
+}
+
+pub fn deploy_new_stream(
+    params: DeployNewParams,
+    bundle: BundleSource,
+) -> impl Stream<Item = DeployStreamEvent> {
+    stream::channel(
+        64,
+        move |mut sender: mpsc::Sender<DeployStreamEvent>| async move {
+            let res = deploy_new_instance(params, bundle, |ev| {
+                let _ = sender.try_send(DeployStreamEvent::Progress(ev));
+            })
+            .await
+            .map(Box::new)
+            .map_err(|e| e.to_string());
+            let _ = sender.send(DeployStreamEvent::Done(res)).await;
+        },
+    )
+}
+
+pub fn update_instance_stream(
+    api_token: String,
+    instance: InstanceConfig,
+    bundle: BundleSource,
+) -> impl Stream<Item = DeployStreamEvent> {
+    stream::channel(
+        64,
+        move |mut sender: mpsc::Sender<DeployStreamEvent>| async move {
+            let res = update_instance(&api_token, instance, bundle, |ev| {
+                let _ = sender.try_send(DeployStreamEvent::Progress(ev));
+            })
+            .await
+            .map(Box::new)
+            .map_err(|e| e.to_string());
+            let _ = sender.send(DeployStreamEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum RollbackStreamEvent {
+    Progress(DeployEvent),
+    Done(Result<(Box<InstanceConfig>, String), String>),
+}
+
+pub fn rollback_instance_stream(
+    api_token: String,
+    instance: InstanceConfig,
+) -> impl Stream<Item = RollbackStreamEvent> {
+    stream::channel(
+        32,
+        move |mut sender: mpsc::Sender<RollbackStreamEvent>| async move {
+            let res = rollback_instance(&api_token, instance, |ev| {
+                let _ = sender.try_send(RollbackStreamEvent::Progress(ev));
+            })
+            .await
+            .map(|(inst, vid)| (Box::new(inst), vid))
+            .map_err(|e| e.to_string());
+            let _ = sender.send(RollbackStreamEvent::Done(res)).await;
         },
     )
 }

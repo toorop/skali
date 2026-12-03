@@ -114,7 +114,7 @@ export function HomePage() {
   };
 
   return (
-    <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-6">
+    <main className="mx-auto max-w-[1800px] px-4 py-6 sm:px-6">
       {/* Mobile search bar */}
       <form
         onSubmit={(e) => {

@@ -7,24 +7,34 @@ use iced::widget::{
     svg, text, text_input, tooltip,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, window,
+    Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, clipboard,
+    keyboard, window,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use skali_core::config::{AppConfig, InstanceConfig, Language};
+use skali_core::deploy::{
+    BundleSource, CfAccount, CfRegion, CfZone, CloudflareApi, DeployEvent, DeployNewParams,
+    detect_default_region,
+};
 use skali_core::encode::{EncodePreset, HwAccelPreference};
 use skali_core::ffmpeg::{FfmpegBins, HwEncoder, detect_hw_encoders, locate_ffmpeg};
 use skali_core::import::{
     ImportMetadata, YoutubeCatalog, YoutubeCookieSource, YoutubeHistory, YoutubeJobSource,
     YtdlpBin, fetch_youtube_catalog, locate_ytdlp,
 };
+use skali_core::updates::{
+    APP_VERSION, DiagnosticReportInput, LatestReleaseInfo, build_github_bug_report_url,
+    fetch_latest_release, format_diagnostic_report, is_version_newer, sanitize_diagnostics,
+};
 use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
 
 use crate::i18n::strings;
 use crate::worker::{
-    FfmpegDownloadEvent, WorkerEvent, YtdlpDownloadEvent, download_ffmpeg_stream,
-    download_ytdlp_stream, run_job_stream,
+    DeployStreamEvent, FfmpegDownloadEvent, RollbackStreamEvent, WorkerEvent, YtdlpDownloadEvent,
+    deploy_new_stream, download_ffmpeg_stream, download_ytdlp_stream, rollback_instance_stream,
+    run_job_stream, update_instance_stream,
 };
 
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -36,7 +46,7 @@ pub fn main() -> iced::Result {
         initial_cfg.debug_log_to_file,
         AppConfig::log_file_path().ok(),
     );
-    tracing::info!("Starting Skali desktop");
+    tracing::info!("Starting Skali v{APP_VERSION}");
 
     let window_icon = window::icon::from_file_data(WINDOW_ICON_PNG, None).ok();
 
@@ -109,6 +119,48 @@ impl std::fmt::Display for PresetOption {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstanceViewMode {
+    Deploy,
+    Connect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RegionOption(CfRegion, Language);
+
+impl std::fmt::Display for RegionOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.1 {
+            Language::Fr => f.write_str(self.0.label_fr()),
+            Language::En => f.write_str(self.0.label_en()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CfAccountOption {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for CfAccountOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CfZoneOption {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for CfZoneOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name)
+    }
+}
+
 struct App {
     tab: Tab,
     config: AppConfig,
@@ -117,6 +169,14 @@ struct App {
     running_job_id: Option<String>,
     running_job_handle: Option<iced::task::Handle>,
     hovering_file: bool,
+
+    // Updates & bug report
+    latest_release: Option<LatestReleaseInfo>,
+    instance_web_versions: HashMap<String, String>,
+    update_banner_dismissed: bool,
+    checking_updates: bool,
+    show_bug_report: bool,
+    bug_copied: bool,
 
     // FFmpeg & yt-dlp state
     ffmpeg_bins: Option<FfmpegBins>,
@@ -138,11 +198,42 @@ struct App {
     yt_catalog: Option<YoutubeCatalog>,
     yt_selected_ids: HashSet<String>,
 
-    // Instance form
+    // Instance manual form & mode
+    inst_mode: InstanceViewMode,
     inst_name: String,
     inst_url: String,
     inst_key: String,
     inst_feedback: Option<String>,
+
+    // Cloudflare deploy / update / rollback state
+    cf_token_input: String,
+    cf_verifying: bool,
+    cf_accounts: Vec<CfAccountOption>,
+    cf_selected_account: Option<CfAccountOption>,
+    cf_zones: Vec<CfZoneOption>,
+    cf_selected_zone: Option<CfZoneOption>,
+    cf_workers_subdomain: Option<String>,
+    cf_site_name: String,
+    cf_admin_email: String,
+    cf_use_custom_domain: bool,
+    cf_subdomain_prefix: String,
+    cf_region: CfRegion,
+    cf_show_advanced: bool,
+    cf_script_name: String,
+    cf_enable_email: bool,
+    cf_local_bundle_input: String,
+    cf_deploying: bool,
+    cf_deploy_step: String,
+    cf_deploy_progress: f32,
+    cf_deploy_logs: Vec<String>,
+    cf_deploy_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CfDiscoveryPayload {
+    accounts: Vec<CfAccount>,
+    zones: Vec<CfZone>,
+    subdomain: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +245,8 @@ enum Message {
     FileHovered,
     FileHoverLeft,
     FileDropped(PathBuf),
+    PasteFilesShortcut,
+    ClipboardFilesRead(Option<String>),
     SelectActiveInstance(String),
     SelectDefaultPreset(PresetOption),
     StartQueue,
@@ -165,6 +258,7 @@ enum Message {
     Worker(WorkerEvent),
 
     // Instances
+    SetInstanceMode(InstanceViewMode),
     InstNameChanged(String),
     InstUrlChanged(String),
     InstKeyChanged(String),
@@ -173,6 +267,39 @@ enum Message {
     RemoveInstance(String),
     TestInstance(String),
     InstanceTestResult(Result<String, String>),
+    OpenAdminMagicLogin(String),
+    AdminMagicLoginReady(Result<String, String>),
+
+    // Updates & Bug report
+    CheckUpdates,
+    LatestReleaseLoaded(Result<LatestReleaseInfo, String>),
+    InstanceHealthLoaded(String, Option<String>),
+    DismissUpdateBanner,
+    ToggleBugReport,
+    OpenGithubBugReport,
+    CopyDiagnosticReport,
+
+    // Cloudflare Deploy / Update / Rollback
+    CfTokenChanged(String),
+    CfVerifyToken,
+    CfAccountsLoaded(Result<CfDiscoveryPayload, String>),
+    CfAccountSelected(CfAccountOption),
+    CfAccountResourcesLoaded(Result<(Vec<CfZone>, Option<String>), String>),
+    CfSiteNameChanged(String),
+    CfAdminEmailChanged(String),
+    CfUseCustomDomain(bool),
+    CfZoneSelected(CfZoneOption),
+    CfSubdomainPrefixChanged(String),
+    CfRegionSelected(RegionOption),
+    CfToggleAdvanced,
+    CfScriptNameChanged(String),
+    CfToggleEmailBinding(bool),
+    CfLocalBundleChanged(String),
+    CfStartDeploy,
+    CfStartUpdate(String),
+    CfStartRollback(String),
+    CfDeployEvent(DeployStreamEvent),
+    CfRollbackEvent(RollbackStreamEvent),
 
     // Settings / FFmpeg / yt-dlp
     SelectHwPref(HwAccelPreference),
@@ -232,7 +359,15 @@ impl App {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
 
-        let app = Self {
+        let cf_token_input = config.cloudflare_api_token.clone().unwrap_or_default();
+        let inst_mode = if config.instances.is_empty() {
+            InstanceViewMode::Deploy
+        } else {
+            InstanceViewMode::Connect
+        };
+        let active_inst_for_health = config.active_instance_config().cloned();
+
+        let mut app = Self {
             tab: Tab::Publish,
             config,
             queue,
@@ -240,6 +375,12 @@ impl App {
             running_job_id: None,
             running_job_handle: None,
             hovering_file: false,
+            latest_release: None,
+            instance_web_versions: HashMap::new(),
+            update_banner_dismissed: false,
+            checking_updates: true,
+            show_bug_report: false,
+            bug_copied: false,
             ffmpeg_bins,
             hw_encoders,
             ffmpeg_downloading: false,
@@ -255,12 +396,65 @@ impl App {
             yt_error: None,
             yt_catalog: None,
             yt_selected_ids: HashSet::new(),
+            inst_mode,
             inst_name: String::new(),
             inst_url: String::new(),
             inst_key: String::new(),
             inst_feedback: None,
+            cf_token_input,
+            cf_verifying: false,
+            cf_accounts: Vec::new(),
+            cf_selected_account: None,
+            cf_zones: Vec::new(),
+            cf_selected_zone: None,
+            cf_workers_subdomain: None,
+            cf_site_name: "Skali".to_string(),
+            cf_admin_email: String::new(),
+            cf_use_custom_domain: false,
+            cf_subdomain_prefix: "video".to_string(),
+            cf_region: detect_default_region(),
+            cf_show_advanced: false,
+            cf_script_name: "skali".to_string(),
+            cf_enable_email: false,
+            cf_local_bundle_input: String::new(),
+            cf_deploying: false,
+            cf_deploy_step: String::new(),
+            cf_deploy_progress: 0.0,
+            cf_deploy_logs: Vec::new(),
+            cf_deploy_error: None,
         };
-        (app, Task::none())
+
+        // Support "Open With Skali" / passing video file paths as CLI arguments
+        let cli_files: Vec<PathBuf> = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect();
+        if !cli_files.is_empty() {
+            app.enqueue_paths(cli_files);
+        }
+
+        let mut startup_tasks = vec![Task::perform(
+            async { fetch_latest_release().await.map_err(|e| e.to_string()) },
+            Message::LatestReleaseLoaded,
+        )];
+        if let Some(inst) = active_inst_for_health {
+            let inst_name = inst.name.clone();
+            startup_tasks.push(Task::perform(
+                async move {
+                    let ver = SkaliClient::from_instance(&inst)
+                        .ok()
+                        .map(|c| async move { c.health().await.ok().and_then(|h| h.version) });
+                    match ver {
+                        Some(fut) => fut.await,
+                        None => None,
+                    }
+                },
+                move |v| Message::InstanceHealthLoaded(inst_name.clone(), v),
+            ));
+        }
+
+        (app, Task::batch(startup_tasks))
     }
 
     fn title(&self) -> String {
@@ -282,12 +476,31 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        window::events().filter_map(|(_id, event)| match event {
+        let win_sub = window::events().filter_map(|(_id, event)| match event {
             window::Event::FileHovered(_) => Some(Message::FileHovered),
             window::Event::FilesHoveredLeft => Some(Message::FileHoverLeft),
             window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
             _ => None,
-        })
+        });
+
+        let key_sub = if self.tab == Tab::Publish {
+            keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed { key, modifiers, .. }
+                    if modifiers.command()
+                        && matches!(
+                            key,
+                            keyboard::Key::Character(ref c) if c.eq_ignore_ascii_case("v")
+                        ) =>
+                {
+                    Some(Message::PasteFilesShortcut)
+                }
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([win_sub, key_sub])
     }
 
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>) {
@@ -414,6 +627,50 @@ impl App {
             Message::FileDropped(path) => {
                 self.hovering_file = false;
                 self.enqueue_paths(vec![path]);
+                Task::none()
+            }
+            Message::PasteFilesShortcut => {
+                // On Linux Wayland, file managers place copied file paths in `text/uri-list`
+                // (or `x-special/gnome-copied-files`). Try `wl-paste` first, then fall back to Iced clipboard.
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    return Task::perform(
+                        async {
+                            if let Some(paths) = read_wayland_clipboard_files().await {
+                                return paths;
+                            }
+                            Vec::new()
+                        },
+                        |paths| {
+                            if paths.is_empty() {
+                                Message::ClipboardFilesRead(None)
+                            } else {
+                                Message::FilesPicked(paths)
+                            }
+                        },
+                    );
+                }
+                clipboard::read().map(Message::ClipboardFilesRead)
+            }
+            Message::ClipboardFilesRead(text_opt) => {
+                if let Some(raw) = text_opt {
+                    let paths = parse_clipboard_file_paths(&raw);
+                    if !paths.is_empty() {
+                        self.enqueue_paths(paths);
+                    }
+                } else {
+                    // Fallback to standard clipboard text if wl-paste found no URI list
+                    #[cfg(target_os = "linux")]
+                    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                        return clipboard::read().map(|opt| {
+                            let paths = opt
+                                .as_deref()
+                                .map(parse_clipboard_file_paths)
+                                .unwrap_or_default();
+                            Message::FilesPicked(paths)
+                        });
+                    }
+                }
                 Task::none()
             }
             Message::SelectActiveInstance(name) => {
@@ -597,6 +854,10 @@ impl App {
             },
 
             // Instances
+            Message::SetInstanceMode(mode) => {
+                self.inst_mode = mode;
+                Task::none()
+            }
             Message::InstNameChanged(v) => {
                 self.inst_name = v;
                 Task::none()
@@ -614,10 +875,17 @@ impl App {
                     && !self.inst_url.trim().is_empty()
                     && !self.inst_key.trim().is_empty()
                 {
+                    let existing_cf = self
+                        .config
+                        .instances
+                        .iter()
+                        .find(|i| i.name == self.inst_name.trim())
+                        .and_then(|i| i.cloudflare.clone());
                     self.config.upsert_instance(InstanceConfig {
                         name: self.inst_name.trim().to_string(),
                         base_url: self.inst_url.trim().to_string(),
                         api_key: self.inst_key.trim().to_string(),
+                        cloudflare: existing_cf,
                     });
                     let _ = self.config.save();
                     self.inst_name.clear();
@@ -628,12 +896,30 @@ impl App {
                 Task::none()
             }
             Message::ActivateInstance(name) => {
-                self.config.active_instance = Some(name);
+                self.config.active_instance = Some(name.clone());
                 let _ = self.config.save();
+                if let Some(inst) = self
+                    .config
+                    .instances
+                    .iter()
+                    .find(|i| i.name == name)
+                    .cloned()
+                {
+                    return Task::perform(
+                        async move {
+                            match SkaliClient::from_instance(&inst) {
+                                Ok(c) => c.health().await.ok().and_then(|h| h.version),
+                                Err(_) => None,
+                            }
+                        },
+                        move |v| Message::InstanceHealthLoaded(name.clone(), v),
+                    );
+                }
                 Task::none()
             }
             Message::RemoveInstance(name) => {
                 self.config.remove_instance(&name);
+                self.instance_web_versions.remove(&name);
                 let _ = self.config.save();
                 Task::none()
             }
@@ -651,8 +937,15 @@ impl App {
                             let client =
                                 SkaliClient::from_instance(&inst).map_err(|e| e.to_string())?;
                             let me = client.test_connection().await.map_err(|e| e.to_string())?;
+                            let ver = client
+                                .health()
+                                .await
+                                .ok()
+                                .and_then(|h| h.version)
+                                .map(|v| format!(" v{v}"))
+                                .unwrap_or_default();
                             Ok(format!(
-                                "{} ({})",
+                                "{}{ver} ({})",
                                 me.site.name,
                                 me.user.map(|u| u.email).unwrap_or_default()
                             ))
@@ -667,6 +960,476 @@ impl App {
                     Ok(info) => format!("Connected: {info}"),
                     Err(err) => format!("Error: {err}"),
                 });
+                Task::none()
+            }
+            Message::OpenAdminMagicLogin(name) => {
+                if let Some(inst) = self
+                    .config
+                    .instances
+                    .iter()
+                    .find(|i| i.name == name)
+                    .cloned()
+                {
+                    self.inst_feedback = Some("Opening admin…".to_string());
+                    return Task::perform(
+                        async move {
+                            let client =
+                                SkaliClient::from_instance(&inst).map_err(|e| e.to_string())?;
+                            match client.create_admin_magic_login().await {
+                                Ok(url) => Ok(url),
+                                Err(_) => Ok(format!("{}/admin", inst.base_url)),
+                            }
+                        },
+                        Message::AdminMagicLoginReady,
+                    );
+                }
+                Task::none()
+            }
+            Message::AdminMagicLoginReady(res) => {
+                match res {
+                    Ok(url) => {
+                        let _ = open::that(&url);
+                        self.inst_feedback = None;
+                    }
+                    Err(err) => {
+                        self.inst_feedback = Some(format!("Error: {err}"));
+                    }
+                }
+                Task::none()
+            }
+
+            // Updates & Bug Report
+            Message::CheckUpdates => {
+                if self.checking_updates {
+                    return Task::none();
+                }
+                self.checking_updates = true;
+                self.update_banner_dismissed = false;
+                let mut tasks = vec![Task::perform(
+                    async { fetch_latest_release().await.map_err(|e| e.to_string()) },
+                    Message::LatestReleaseLoaded,
+                )];
+                if let Some(inst) = self.config.active_instance_config().cloned() {
+                    let inst_name = inst.name.clone();
+                    tasks.push(Task::perform(
+                        async move {
+                            match SkaliClient::from_instance(&inst) {
+                                Ok(c) => c.health().await.ok().and_then(|h| h.version),
+                                Err(_) => None,
+                            }
+                        },
+                        move |v| Message::InstanceHealthLoaded(inst_name.clone(), v),
+                    ));
+                }
+                Task::batch(tasks)
+            }
+            Message::LatestReleaseLoaded(res) => {
+                self.checking_updates = false;
+                if let Ok(rel) = res {
+                    self.latest_release = Some(rel);
+                }
+                Task::none()
+            }
+            Message::InstanceHealthLoaded(name, version) => {
+                if let Some(v) = version {
+                    self.instance_web_versions.insert(name, v);
+                }
+                Task::none()
+            }
+            Message::DismissUpdateBanner => {
+                self.update_banner_dismissed = true;
+                Task::none()
+            }
+            Message::ToggleBugReport => {
+                self.show_bug_report = !self.show_bug_report;
+                self.bug_copied = false;
+                Task::none()
+            }
+            Message::OpenGithubBugReport => {
+                let report = self.build_diagnostic_report();
+                let url = build_github_bug_report_url("[Skali App] ", &report);
+                let _ = open::that(url);
+                Task::none()
+            }
+            Message::CopyDiagnosticReport => {
+                let report = self.build_diagnostic_report();
+                self.bug_copied = true;
+                clipboard::write(report)
+            }
+
+            // Cloudflare Deploy / Update / Rollback
+            Message::CfTokenChanged(v) => {
+                self.cf_token_input = v;
+                Task::none()
+            }
+            Message::CfVerifyToken => {
+                let token = self.cf_token_input.trim().to_string();
+                if token.is_empty() || self.cf_verifying {
+                    return Task::none();
+                }
+                self.config.cloudflare_api_token = Some(token.clone());
+                let _ = self.config.save();
+                self.cf_verifying = true;
+                self.cf_deploy_error = None;
+                Task::perform(
+                    async move {
+                        let cf = CloudflareApi::new(&token).map_err(|e| e.to_string())?;
+                        let accounts = cf.list_accounts().await.map_err(|e| e.to_string())?;
+                        if accounts.is_empty() {
+                            return Err("No Cloudflare account found for this token".to_string());
+                        }
+                        let acc_id = &accounts[0].id;
+                        let zones = cf.list_zones(acc_id).await.unwrap_or_default();
+                        let sub = cf.get_workers_subdomain(acc_id).await.ok().flatten();
+                        Ok(CfDiscoveryPayload {
+                            accounts,
+                            zones,
+                            subdomain: sub,
+                        })
+                    },
+                    Message::CfAccountsLoaded,
+                )
+            }
+            Message::CfAccountsLoaded(res) => {
+                self.cf_verifying = false;
+                match res {
+                    Ok(payload) => {
+                        self.cf_accounts = payload
+                            .accounts
+                            .into_iter()
+                            .map(|a| CfAccountOption {
+                                id: a.id,
+                                name: a.name,
+                            })
+                            .collect();
+                        self.cf_selected_account = self.cf_accounts.first().cloned();
+                        self.cf_zones = payload
+                            .zones
+                            .into_iter()
+                            .map(|z| CfZoneOption {
+                                id: z.id,
+                                name: z.name,
+                            })
+                            .collect();
+                        self.cf_selected_zone = self.cf_zones.first().cloned();
+                        self.cf_workers_subdomain = payload.subdomain;
+                        self.cf_deploy_error = None;
+                    }
+                    Err(err) => {
+                        self.cf_deploy_error = Some(sanitize_diagnostics(&err));
+                    }
+                }
+                Task::none()
+            }
+            Message::CfAccountSelected(acc) => {
+                let acc_id = acc.id.clone();
+                self.cf_selected_account = Some(acc);
+                let token = self.cf_token_input.trim().to_string();
+                if token.is_empty() {
+                    return Task::none();
+                }
+                Task::perform(
+                    async move {
+                        let cf = CloudflareApi::new(&token).map_err(|e| e.to_string())?;
+                        let zones = cf.list_zones(&acc_id).await.unwrap_or_default();
+                        let sub = cf.get_workers_subdomain(&acc_id).await.ok().flatten();
+                        Ok((zones, sub))
+                    },
+                    Message::CfAccountResourcesLoaded,
+                )
+            }
+            Message::CfAccountResourcesLoaded(res) => {
+                if let Ok((zones, sub)) = res {
+                    self.cf_zones = zones
+                        .into_iter()
+                        .map(|z| CfZoneOption {
+                            id: z.id,
+                            name: z.name,
+                        })
+                        .collect();
+                    self.cf_selected_zone = self.cf_zones.first().cloned();
+                    self.cf_workers_subdomain = sub;
+                }
+                Task::none()
+            }
+            Message::CfSiteNameChanged(v) => {
+                self.cf_site_name = v;
+                Task::none()
+            }
+            Message::CfAdminEmailChanged(v) => {
+                self.cf_admin_email = v;
+                Task::none()
+            }
+            Message::CfUseCustomDomain(use_custom) => {
+                self.cf_use_custom_domain = use_custom;
+                Task::none()
+            }
+            Message::CfZoneSelected(zone) => {
+                self.cf_selected_zone = Some(zone);
+                Task::none()
+            }
+            Message::CfSubdomainPrefixChanged(v) => {
+                self.cf_subdomain_prefix = v;
+                Task::none()
+            }
+            Message::CfRegionSelected(opt) => {
+                self.cf_region = opt.0;
+                Task::none()
+            }
+            Message::CfToggleAdvanced => {
+                self.cf_show_advanced = !self.cf_show_advanced;
+                Task::none()
+            }
+            Message::CfScriptNameChanged(v) => {
+                self.cf_script_name = v;
+                Task::none()
+            }
+            Message::CfToggleEmailBinding(v) => {
+                self.cf_enable_email = v;
+                Task::none()
+            }
+            Message::CfLocalBundleChanged(v) => {
+                self.cf_local_bundle_input = v;
+                Task::none()
+            }
+            Message::CfStartDeploy => {
+                if self.cf_deploying {
+                    return Task::none();
+                }
+                let token = self.cf_token_input.trim().to_string();
+                let Some(acc) = self.cf_selected_account.clone() else {
+                    self.cf_deploy_error =
+                        Some("Verify your Cloudflare API token first.".to_string());
+                    return Task::none();
+                };
+                let email = self.cf_admin_email.trim().to_string();
+                if email.is_empty() || !email.contains('@') {
+                    self.cf_deploy_error =
+                        Some("Please enter a valid administrator email.".to_string());
+                    return Task::none();
+                }
+                let site_name = if self.cf_site_name.trim().is_empty() {
+                    "Skali".to_string()
+                } else {
+                    self.cf_site_name.trim().to_string()
+                };
+                let raw_script = self.cf_script_name.trim().to_ascii_lowercase();
+                let script_name = if raw_script.is_empty() {
+                    "skali".to_string()
+                } else {
+                    raw_script
+                };
+                let custom_domain = if self.cf_use_custom_domain {
+                    let Some(zone) = self.cf_selected_zone.clone() else {
+                        self.cf_deploy_error = Some(
+                            "Select a Cloudflare domain or use free *.workers.dev.".to_string(),
+                        );
+                        return Task::none();
+                    };
+                    let prefix = self.cf_subdomain_prefix.trim().trim_matches('.');
+                    let host = if prefix.is_empty() {
+                        zone.name.clone()
+                    } else {
+                        format!("{prefix}.{}", zone.name)
+                    };
+                    Some((host, zone.id))
+                } else {
+                    None
+                };
+
+                let bundle_source = if self.cf_local_bundle_input.trim().is_empty() {
+                    BundleSource::LatestGitHubRelease
+                } else {
+                    BundleSource::LocalZip(PathBuf::from(self.cf_local_bundle_input.trim()))
+                };
+
+                self.config.cloudflare_api_token = Some(token.clone());
+                let _ = self.config.save();
+
+                self.cf_deploying = true;
+                self.cf_deploy_error = None;
+                self.cf_deploy_progress = 0.05;
+                self.cf_deploy_step = "Starting Cloudflare deployment…".to_string();
+                self.cf_deploy_logs.clear();
+
+                let params = DeployNewParams {
+                    api_token: token,
+                    account_id: acc.id,
+                    instance_name: site_name.clone(),
+                    site_name,
+                    admin_email: email,
+                    default_locale: self.config.language,
+                    region: self.cf_region,
+                    d1_database_name: format!("{script_name}-db"),
+                    r2_bucket_name: format!("{script_name}-media"),
+                    script_name,
+                    custom_domain,
+                    enable_email_binding: self.cf_enable_email,
+                };
+                Task::run(
+                    deploy_new_stream(params, bundle_source),
+                    Message::CfDeployEvent,
+                )
+            }
+            Message::CfStartUpdate(inst_name) => {
+                if self.cf_deploying {
+                    return Task::none();
+                }
+                let Some(inst) = self
+                    .config
+                    .instances
+                    .iter()
+                    .find(|i| i.name == inst_name)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let token = if !self.cf_token_input.trim().is_empty() {
+                    self.cf_token_input.trim().to_string()
+                } else if let Some(saved) = self.config.cloudflare_api_token.clone() {
+                    saved
+                } else {
+                    self.tab = Tab::Instances;
+                    self.inst_mode = InstanceViewMode::Deploy;
+                    self.cf_deploy_error =
+                        Some("Enter your Cloudflare API token to update.".to_string());
+                    return Task::none();
+                };
+                let bundle_source = if self.cf_local_bundle_input.trim().is_empty() {
+                    BundleSource::LatestGitHubRelease
+                } else {
+                    BundleSource::LocalZip(PathBuf::from(self.cf_local_bundle_input.trim()))
+                };
+
+                self.tab = Tab::Instances;
+                self.cf_deploying = true;
+                self.cf_deploy_error = None;
+                self.cf_deploy_progress = 0.1;
+                self.cf_deploy_step = format!("Updating {}…", inst.name);
+                self.cf_deploy_logs.clear();
+                Task::run(
+                    update_instance_stream(token, inst, bundle_source),
+                    Message::CfDeployEvent,
+                )
+            }
+            Message::CfStartRollback(inst_name) => {
+                if self.cf_deploying {
+                    return Task::none();
+                }
+                let Some(inst) = self
+                    .config
+                    .instances
+                    .iter()
+                    .find(|i| i.name == inst_name)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let Some(token) = (!self.cf_token_input.trim().is_empty())
+                    .then(|| self.cf_token_input.trim().to_string())
+                    .or_else(|| self.config.cloudflare_api_token.clone())
+                else {
+                    self.cf_deploy_error =
+                        Some("Enter your Cloudflare API token to roll back.".to_string());
+                    return Task::none();
+                };
+
+                self.cf_deploying = true;
+                self.cf_deploy_error = None;
+                self.cf_deploy_progress = 0.5;
+                self.cf_deploy_step = format!("Rolling back {}…", inst.name);
+                self.cf_deploy_logs.clear();
+                Task::run(
+                    rollback_instance_stream(token, inst),
+                    Message::CfRollbackEvent,
+                )
+            }
+            Message::CfDeployEvent(ev) => {
+                match ev {
+                    DeployStreamEvent::Progress(DeployEvent::Step {
+                        step,
+                        total,
+                        message,
+                    }) => {
+                        self.cf_deploy_progress = (step as f32 / total.max(1) as f32).min(0.95);
+                        self.cf_deploy_step = format!("[{step}/{total}] {message}");
+                        let log_line = format!("[{step}/{total}] {message}");
+                        logging::push_diagnostic_line(&log_line);
+                        self.cf_deploy_logs.push(log_line);
+                    }
+                    DeployStreamEvent::Progress(DeployEvent::Log(line)) => {
+                        let clean = sanitize_diagnostics(&line).trim().to_string();
+                        logging::push_diagnostic_line(&clean);
+                        self.cf_deploy_logs.push(clean);
+                    }
+                    DeployStreamEvent::Done(res) => {
+                        self.cf_deploying = false;
+                        match res {
+                            Ok(deployed) => {
+                                self.cf_deploy_progress = 1.0;
+                                let name = deployed.instance.name.clone();
+                                let url = deployed.instance.base_url.clone();
+                                self.instance_web_versions
+                                    .insert(name.clone(), deployed.web_version.clone());
+                                self.config.upsert_instance(deployed.instance);
+                                self.config.active_instance = Some(name.clone());
+                                let _ = self.config.save();
+                                let done_msg = format!(
+                                    "Ready! Skali Web v{} live at {url}",
+                                    deployed.web_version
+                                );
+                                self.cf_deploy_step = done_msg.clone();
+                                self.cf_deploy_logs.push(done_msg);
+                                self.inst_feedback = Some(format!("Deployed {name} -> {url}"));
+                            }
+                            Err(err) => {
+                                let clean = sanitize_diagnostics(&err).trim().to_string();
+                                logging::push_diagnostic_line(&format!("DEPLOY ERROR: {clean}"));
+                                self.cf_deploy_logs.push(format!("ERROR: {clean}"));
+                                self.cf_deploy_error = Some(clean);
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::CfRollbackEvent(ev) => {
+                match ev {
+                    RollbackStreamEvent::Progress(DeployEvent::Step { message, .. })
+                    | RollbackStreamEvent::Progress(DeployEvent::Log(message)) => {
+                        let clean = sanitize_diagnostics(&message).trim().to_string();
+                        logging::push_diagnostic_line(&clean);
+                        self.cf_deploy_step = clean.clone();
+                        self.cf_deploy_logs.push(clean);
+                    }
+                    RollbackStreamEvent::Done(res) => {
+                        self.cf_deploying = false;
+                        match res {
+                            Ok((updated_inst, vid)) => {
+                                self.cf_deploy_progress = 1.0;
+                                if let Some(v) = updated_inst
+                                    .cloudflare
+                                    .as_ref()
+                                    .and_then(|c| c.deployed_web_version.clone())
+                                {
+                                    self.instance_web_versions
+                                        .insert(updated_inst.name.clone(), v);
+                                }
+                                let name = updated_inst.name.clone();
+                                self.config.upsert_instance(*updated_inst);
+                                let _ = self.config.save();
+                                let msg = format!("Rolled back {name} (CF version {vid})");
+                                self.cf_deploy_step = msg.clone();
+                                self.cf_deploy_logs.push(msg);
+                            }
+                            Err(err) => {
+                                let clean = sanitize_diagnostics(&err).trim().to_string();
+                                logging::push_diagnostic_line(&format!("ROLLBACK ERROR: {clean}"));
+                                self.cf_deploy_error = Some(clean);
+                            }
+                        }
+                    }
+                }
                 Task::none()
             }
 
@@ -931,6 +1694,45 @@ impl App {
         }
     }
 
+    fn build_diagnostic_report(&self) -> String {
+        let active_web_ver = self
+            .config
+            .active_instance_config()
+            .and_then(|i| self.instance_web_versions.get(&i.name))
+            .cloned();
+        let ffmpeg_info = self
+            .ffmpeg_bins
+            .as_ref()
+            .map(|b| format!("{} ({:?})", b.version, b.source))
+            .unwrap_or_else(|| "missing".to_string());
+        let hw_encoders = self
+            .hw_encoders
+            .iter()
+            .map(|e| e.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut ctx_parts = Vec::new();
+        if let Some(err) = &self.cf_deploy_error {
+            ctx_parts.push(format!("deploy_error={err}"));
+        }
+        if let Some(err) = &self.yt_error {
+            ctx_parts.push(format!("yt_error={err}"));
+        }
+        let mut logs = logging::recent_logs_sanitized();
+        if !self.cf_deploy_logs.is_empty() {
+            logs.push_str("\n--- Deploy logs ---\n");
+            logs.push_str(&self.cf_deploy_logs.join("\n"));
+        }
+        format_diagnostic_report(&DiagnosticReportInput {
+            app_version: APP_VERSION.to_string(),
+            web_version: active_web_ver,
+            ffmpeg_info,
+            hw_encoders,
+            context_summary: ctx_parts.join(" | "),
+            recent_logs: logs,
+        })
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let s = strings(self.config.language);
 
@@ -966,6 +1768,88 @@ impl App {
         .width(Length::Fill)
         .style(navbar_box);
 
+        let mut shell = column![nav_bar, rule::horizontal(1)];
+
+        // Discreet update banner when App or active Web instance is behind latest GitHub release
+        if !self.update_banner_dismissed
+            && let Some(rel) = &self.latest_release
+        {
+            let app_has_update = is_version_newer(&rel.version, APP_VERSION);
+            let active_inst = self.config.active_instance_config();
+            let active_web_ver = active_inst
+                .and_then(|i| self.instance_web_versions.get(&i.name))
+                .map(String::as_str);
+            let web_has_update = active_web_ver
+                .map(|v| is_version_newer(&rel.version, v))
+                .unwrap_or(false);
+
+            if app_has_update || web_has_update {
+                let mut msg_parts = Vec::new();
+                if app_has_update {
+                    msg_parts.push(format!("{}: v{}", s.update_app_badge, rel.version));
+                }
+                if web_has_update && let Some(inst) = active_inst {
+                    msg_parts.push(format!(
+                        "{} ({}): v{}",
+                        s.update_web_badge, inst.name, rel.version
+                    ));
+                }
+                let mut actions = row![].spacing(8).align_y(Alignment::Center);
+                if web_has_update
+                    && let Some(inst) = active_inst
+                    && inst.cloudflare.is_some()
+                {
+                    actions = actions.push(
+                        button(text(s.update_now).size(11))
+                            .on_press_maybe(
+                                (!self.cf_deploying)
+                                    .then(|| Message::CfStartUpdate(inst.name.clone())),
+                            )
+                            .padding([5, 11])
+                            .style(primary_btn),
+                    );
+                }
+                if app_has_update {
+                    actions = actions.push(
+                        button(text(s.download_release).size(11))
+                            .on_press(Message::OpenUrl(rel.html_url.clone()))
+                            .padding([5, 11])
+                            .style(secondary_btn),
+                    );
+                }
+                actions = actions.push(
+                    button(text(s.close).size(11))
+                        .on_press(Message::DismissUpdateBanner)
+                        .padding([5, 9])
+                        .style(secondary_btn),
+                );
+
+                let upd_bar = container(
+                    row![
+                        text(msg_parts.join("  ·  "))
+                            .size(12)
+                            .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                        Space::new().width(Length::Fill),
+                        actions,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 20])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x22, 0x1B, 0x0B))),
+                    border: Border {
+                        color: Color::from_rgb8(0x52, 0x3D, 0x14),
+                        width: 0.0,
+                        radius: 0.0.into(),
+                    },
+                    ..Default::default()
+                });
+                shell = shell.push(upd_bar).push(rule::horizontal(1));
+            }
+        }
+
         let body: Element<'_, Message> = match self.tab {
             Tab::Publish => self.view_publish(),
             Tab::YouTube => self.view_youtube(),
@@ -973,15 +1857,92 @@ impl App {
             Tab::Settings => self.view_settings(),
         };
 
-        column![
-            nav_bar,
-            rule::horizontal(1),
+        shell = shell.push(
             container(body)
                 .padding([18, 22])
                 .width(Length::Fill)
-                .height(Length::Fill)
-        ]
-        .into()
+                .height(Length::Fill),
+        );
+
+        // Optional inline bug-report helper bar right above the footer
+        if self.show_bug_report {
+            let bug_panel = container(
+                row![
+                    column![
+                        text(s.report_bug)
+                            .size(12)
+                            .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                        text(s.report_bug_hint)
+                            .size(11)
+                            .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    button(text(s.open_github_issue).size(11))
+                        .on_press(Message::OpenGithubBugReport)
+                        .padding([6, 12])
+                        .style(primary_btn),
+                    button(
+                        text(if self.bug_copied {
+                            s.copied_diagnostics
+                        } else {
+                            s.copy_diagnostics
+                        })
+                        .size(11)
+                    )
+                    .on_press(Message::CopyDiagnosticReport)
+                    .padding([6, 12])
+                    .style(secondary_btn),
+                    button(text(s.close).size(11))
+                        .on_press(Message::ToggleBugReport)
+                        .padding([6, 10])
+                        .style(secondary_btn),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 20])
+            .width(Length::Fill)
+            .style(surface_box);
+            shell = shell.push(rule::horizontal(1)).push(bug_panel);
+        }
+
+        // Discreet footer bar: copyright, version, website, GitHub, and bug report
+        let site_label = match self.config.language {
+            Language::Fr => "Site",
+            Language::En => "Website",
+        };
+        let footer_bar = container(
+            row![
+                text(format!("© 2026 Skali  ·  v{APP_VERSION}  ·  MIT"))
+                    .size(11)
+                    .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
+                Space::new().width(Length::Fill),
+                button(text(site_label).size(11))
+                    .on_press(Message::OpenUrl("https://skali.dppst.com".to_string()))
+                    .padding([2, 6])
+                    .style(footer_link_btn),
+                text("·").size(11).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
+                button(text("GitHub").size(11))
+                    .on_press(Message::OpenUrl(
+                        "https://github.com/toorop/skali".to_string()
+                    ))
+                    .padding([2, 6])
+                    .style(footer_link_btn),
+                text("·").size(11).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
+                button(text(s.report_bug).size(11))
+                    .on_press(Message::ToggleBugReport)
+                    .padding([2, 6])
+                    .style(footer_link_btn),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 20])
+        .width(Length::Fill)
+        .style(navbar_box);
+
+        shell.push(rule::horizontal(1)).push(footer_bar).into()
     }
 
     fn view_publish(&self) -> Element<'_, Message> {
@@ -1556,46 +2517,433 @@ impl App {
 
     fn view_instances(&self) -> Element<'_, Message> {
         let s = strings(self.config.language);
+        let lang = self.config.language;
 
-        let form = container(
-            column![
-                text_input(s.instance_name, &self.inst_name)
-                    .on_input(Message::InstNameChanged)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(clean_input),
-                text_input(s.instance_url, &self.inst_url)
-                    .on_input(Message::InstUrlChanged)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(clean_input),
-                text_input(s.instance_key, &self.inst_key)
-                    .on_input(Message::InstKeyChanged)
-                    .secure(true)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(clean_input),
-                row![
-                    button(text(s.save_instance).size(12))
-                        .on_press(Message::SaveInstance)
-                        .padding([7, 14])
-                        .style(primary_btn),
-                    Space::new().width(10),
-                    text(self.inst_feedback.as_deref().unwrap_or(""))
+        let mode_bar = row![
+            button(text(s.inst_mode_deploy).size(12))
+                .on_press(Message::SetInstanceMode(InstanceViewMode::Deploy))
+                .padding([7, 14])
+                .style(if self.inst_mode == InstanceViewMode::Deploy {
+                    primary_btn
+                } else {
+                    secondary_btn
+                }),
+            button(text(s.inst_mode_connect).size(12))
+                .on_press(Message::SetInstanceMode(InstanceViewMode::Connect))
+                .padding([7, 14])
+                .style(if self.inst_mode == InstanceViewMode::Connect {
+                    primary_btn
+                } else {
+                    secondary_btn
+                }),
+            Space::new().width(Length::Fill),
+            text(self.inst_feedback.as_deref().unwrap_or(""))
+                .size(11)
+                .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let setup_panel: Element<'_, Message> = match self.inst_mode {
+            InstanceViewMode::Connect => container(
+                column![
+                    text_input(s.instance_name, &self.inst_name)
+                        .on_input(Message::InstNameChanged)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(clean_input),
+                    text_input(s.instance_url, &self.inst_url)
+                        .on_input(Message::InstUrlChanged)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(clean_input),
+                    text_input(s.instance_key, &self.inst_key)
+                        .on_input(Message::InstKeyChanged)
+                        .secure(true)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(clean_input),
+                    row![
+                        button(text(s.save_instance).size(12))
+                            .on_press(Message::SaveInstance)
+                            .padding([7, 14])
+                            .style(primary_btn),
+                    ]
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(10),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .style(surface_box)
+            .into(),
+
+            InstanceViewMode::Deploy => {
+                let mut cf_col = column![
+                    text(s.cf_step1_title)
+                        .size(13)
+                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                    text(s.cf_no_account_hint)
                         .size(11)
                         .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                    row![
+                        button(text(s.cf_create_account).size(11))
+                            .on_press(Message::OpenUrl(
+                                "https://dash.cloudflare.com/sign-up".to_string()
+                            ))
+                            .padding([5, 10])
+                            .style(secondary_btn),
+                        button(text(s.cf_open_r2).size(11))
+                            .on_press(Message::OpenUrl(
+                                "https://dash.cloudflare.com/?to=/:account/r2/overview".to_string()
+                            ))
+                            .padding([5, 10])
+                            .style(secondary_btn),
+                        button(text(s.cf_create_token).size(11))
+                            .on_press(Message::OpenUrl(
+                                "https://dash.cloudflare.com/profile/api-tokens".to_string()
+                            ))
+                            .padding([5, 10])
+                            .style(secondary_btn),
+                    ]
+                    .spacing(8),
+                    text(s.cf_token_permissions_hint)
+                        .size(11)
+                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                    row![
+                        text_input(s.cf_token_placeholder, &self.cf_token_input)
+                            .on_input(Message::CfTokenChanged)
+                            .secure(true)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(clean_input),
+                        button(
+                            text(if self.cf_verifying {
+                                "…"
+                            } else {
+                                s.cf_verify_btn
+                            })
+                            .size(12)
+                        )
+                        .on_press_maybe((!self.cf_verifying).then_some(Message::CfVerifyToken))
+                        .padding([8, 14])
+                        .style(if self.cf_selected_account.is_none() {
+                            primary_btn
+                        } else {
+                            secondary_btn
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 ]
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10),
-        )
-        .padding(16)
-        .width(Length::Fill)
-        .style(surface_box);
+                .spacing(9);
+
+                if self.cf_selected_account.is_some() {
+                    cf_col = cf_col.push(rule::horizontal(1)).push(
+                        text(s.cf_step2_title)
+                            .size(13)
+                            .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                    );
+
+                    if self.cf_accounts.len() > 1 {
+                        cf_col = cf_col.push(
+                            pick_list(
+                                self.cf_accounts.clone(),
+                                self.cf_selected_account.clone(),
+                                Message::CfAccountSelected,
+                            )
+                            .text_size(12)
+                            .padding([7, 10]),
+                        );
+                    }
+
+                    cf_col = cf_col.push(
+                        row![
+                            text_input(s.cf_site_name, &self.cf_site_name)
+                                .on_input(Message::CfSiteNameChanged)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(clean_input),
+                            text_input(s.cf_admin_email, &self.cf_admin_email)
+                                .on_input(Message::CfAdminEmailChanged)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(clean_input),
+                        ]
+                        .spacing(8),
+                    );
+
+                    let preview_url = if self.cf_use_custom_domain {
+                        if let Some(z) = &self.cf_selected_zone {
+                            let p = self.cf_subdomain_prefix.trim().trim_matches('.');
+                            if p.is_empty() {
+                                format!("https://{}", z.name)
+                            } else {
+                                format!("https://{p}.{}", z.name)
+                            }
+                        } else {
+                            "https://…".to_string()
+                        }
+                    } else if let Some(sub) = &self.cf_workers_subdomain {
+                        let script = if self.cf_script_name.trim().is_empty() {
+                            "skali"
+                        } else {
+                            self.cf_script_name.trim()
+                        };
+                        format!("https://{script}.{sub}.workers.dev")
+                    } else {
+                        "https://<script>.<subdomain>.workers.dev".to_string()
+                    };
+
+                    let mut domain_row = row![
+                        text(s.cf_domain_mode)
+                            .size(11)
+                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                        button(text(s.cf_domain_free).size(11))
+                            .on_press(Message::CfUseCustomDomain(false))
+                            .padding([5, 10])
+                            .style(if !self.cf_use_custom_domain {
+                                primary_btn
+                            } else {
+                                secondary_btn
+                            }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+
+                    if !self.cf_zones.is_empty() {
+                        domain_row = domain_row.push(
+                            button(text(s.cf_domain_custom).size(11))
+                                .on_press(Message::CfUseCustomDomain(true))
+                                .padding([5, 10])
+                                .style(if self.cf_use_custom_domain {
+                                    primary_btn
+                                } else {
+                                    secondary_btn
+                                }),
+                        );
+                    }
+                    domain_row = domain_row.push(
+                        text(preview_url)
+                            .size(11)
+                            .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
+                    );
+                    cf_col = cf_col.push(domain_row);
+
+                    if self.cf_use_custom_domain && !self.cf_zones.is_empty() {
+                        cf_col = cf_col.push(
+                            row![
+                                text_input(s.cf_subdomain_placeholder, &self.cf_subdomain_prefix)
+                                    .on_input(Message::CfSubdomainPrefixChanged)
+                                    .size(12)
+                                    .padding([7, 10])
+                                    .width(Length::Fixed(180.0))
+                                    .style(clean_input),
+                                text(".").size(14).color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                pick_list(
+                                    self.cf_zones.clone(),
+                                    self.cf_selected_zone.clone(),
+                                    Message::CfZoneSelected,
+                                )
+                                .text_size(12)
+                                .padding([7, 10]),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+
+                    let regions: Vec<RegionOption> = CfRegion::ALL
+                        .iter()
+                        .map(|&r| RegionOption(r, lang))
+                        .collect();
+                    cf_col = cf_col.push(
+                        row![
+                            text(s.cf_region_label)
+                                .size(11)
+                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                            pick_list(
+                                regions,
+                                Some(RegionOption(self.cf_region, lang)),
+                                Message::CfRegionSelected,
+                            )
+                            .text_size(12)
+                            .padding([6, 10]),
+                            text(s.cf_region_hint)
+                                .size(10)
+                                .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+
+                    // Collapsible Advanced options (Simplicity first!)
+                    cf_col = cf_col.push(
+                        button(
+                            text(if self.cf_show_advanced {
+                                s.cf_advanced_hide
+                            } else {
+                                s.cf_advanced_show
+                            })
+                            .size(11),
+                        )
+                        .on_press(Message::CfToggleAdvanced)
+                        .padding([4, 8])
+                        .style(secondary_btn),
+                    );
+
+                    if self.cf_show_advanced {
+                        cf_col = cf_col.push(
+                            container(
+                                column![
+                                    row![
+                                        text(s.cf_script_name)
+                                            .size(11)
+                                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                        text_input("skali", &self.cf_script_name)
+                                            .on_input(Message::CfScriptNameChanged)
+                                            .size(12)
+                                            .padding([6, 10])
+                                            .width(Length::Fixed(200.0))
+                                            .style(clean_input),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center),
+                                    checkbox(self.cf_enable_email)
+                                        .label(s.cf_enable_email)
+                                        .on_toggle(Message::CfToggleEmailBinding)
+                                        .size(15)
+                                        .text_size(11),
+                                    text(s.cf_local_bundle_label)
+                                        .size(11)
+                                        .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                    text_input(
+                                        "/path/to/skali-web-v1.0.0.zip",
+                                        &self.cf_local_bundle_input
+                                    )
+                                    .on_input(Message::CfLocalBundleChanged)
+                                    .size(11)
+                                    .padding([6, 10])
+                                    .style(clean_input),
+                                ]
+                                .spacing(8),
+                            )
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(|_| container::Style {
+                                background: Some(Background::Color(Color::from_rgb8(
+                                    0x0E, 0x10, 0x15,
+                                ))),
+                                border: Border {
+                                    color: Color::from_rgb8(0x23, 0x27, 0x33),
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+
+                    cf_col = cf_col.push(
+                        row![
+                            button(
+                                text(if self.cf_deploying {
+                                    s.cf_deploying
+                                } else {
+                                    s.cf_deploy_btn
+                                })
+                                .size(12)
+                            )
+                            .on_press_maybe((!self.cf_deploying).then_some(Message::CfStartDeploy))
+                            .padding([8, 16])
+                            .style(primary_btn),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+
+                if self.cf_deploying
+                    || !self.cf_deploy_logs.is_empty()
+                    || self.cf_deploy_error.is_some()
+                {
+                    if self.cf_deploying {
+                        cf_col = cf_col
+                            .push(progress_bar(0.0..=1.0, self.cf_deploy_progress))
+                            .push(
+                                text(&self.cf_deploy_step)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                            );
+                    }
+                    if let Some(err) = &self.cf_deploy_error {
+                        cf_col = cf_col.push(
+                            row![
+                                text(err)
+                                    .size(11)
+                                    .color(Color::from_rgb8(0xF8, 0x71, 0x71))
+                                    .width(Length::Fill),
+                                button(text(s.report_bug).size(11))
+                                    .on_press(Message::ToggleBugReport)
+                                    .padding([5, 10])
+                                    .style(danger_btn),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+                    if !self.cf_deploy_logs.is_empty() {
+                        let log_text = self.cf_deploy_logs.join("\n");
+                        cf_col = cf_col.push(
+                            container(
+                                column![
+                                    text(s.deploy_logs)
+                                        .size(10)
+                                        .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
+                                    text(log_text)
+                                        .size(11)
+                                        .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
+                                ]
+                                .spacing(4),
+                            )
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(|_| container::Style {
+                                background: Some(Background::Color(Color::from_rgb8(
+                                    0x09, 0x0A, 0x0D,
+                                ))),
+                                border: Border {
+                                    color: Color::from_rgb8(0x23, 0x27, 0x33),
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+
+                container(cf_col)
+                    .padding(16)
+                    .width(Length::Fill)
+                    .style(surface_box)
+                    .into()
+            }
+        };
 
         let mut list = column![].spacing(8);
         for inst in &self.config.instances {
             let is_active = self.config.active_instance.as_deref() == Some(&inst.name);
+            let web_ver = self
+                .instance_web_versions
+                .get(&inst.name)
+                .cloned()
+                .or_else(|| {
+                    inst.cloudflare
+                        .as_ref()
+                        .and_then(|c| c.deployed_web_version.clone())
+                });
+
             let mut title_row = row![
                 text(&inst.name)
                     .size(13)
@@ -1623,8 +2971,26 @@ impl App {
                     }),
                 );
             }
+            if let Some(v) = &web_ver {
+                title_row = title_row.push(
+                    text(format!("v{v}"))
+                        .size(10)
+                        .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                );
+            }
+            if inst.cloudflare.is_some() {
+                title_row = title_row.push(
+                    text("Cloudflare")
+                        .size(10)
+                        .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                );
+            }
 
             let mut actions = row![
+                button(text(s.open_admin).size(11))
+                    .on_press(Message::OpenAdminMagicLogin(inst.name.clone()))
+                    .padding([5, 10])
+                    .style(secondary_btn),
                 button(text(s.test_conn).size(11))
                     .on_press(Message::TestInstance(inst.name.clone()))
                     .padding([5, 10])
@@ -1632,6 +2998,32 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center);
+
+            if let Some(cf_meta) = &inst.cloudflare {
+                actions = actions.push(
+                    button(text(s.update_site_btn).size(11))
+                        .on_press_maybe(
+                            (!self.cf_deploying).then(|| Message::CfStartUpdate(inst.name.clone())),
+                        )
+                        .padding([5, 10])
+                        .style(secondary_btn),
+                );
+                if cf_meta.previous_cf_version_id.is_some() {
+                    let rb_label = match &cf_meta.previous_web_version {
+                        Some(v) => format!("{} (v{v})", s.rollback_btn),
+                        None => s.rollback_btn.to_string(),
+                    };
+                    actions = actions.push(
+                        button(text(rb_label).size(11))
+                            .on_press_maybe(
+                                (!self.cf_deploying)
+                                    .then(|| Message::CfStartRollback(inst.name.clone())),
+                            )
+                            .padding([5, 10])
+                            .style(secondary_btn),
+                    );
+                }
+            }
 
             if !is_active {
                 actions = actions.push(
@@ -1670,8 +3062,8 @@ impl App {
             list = list.push(card);
         }
 
-        column![form, scrollable(list).height(Length::Fill)]
-            .spacing(14)
+        scrollable(column![list, mode_bar, setup_panel].spacing(14))
+            .height(Length::Fill)
             .into()
     }
 
@@ -1877,6 +3269,14 @@ impl App {
                         .style(secondary_btn),
                     button(text(s.debug_clear_log).size(12))
                         .on_press(Message::ClearLogFile)
+                        .padding([6, 12])
+                        .style(secondary_btn),
+                    button(text(s.check_updates).size(12))
+                        .on_press_maybe((!self.checking_updates).then_some(Message::CheckUpdates))
+                        .padding([6, 12])
+                        .style(secondary_btn),
+                    button(text(s.report_bug).size(12))
+                        .on_press(Message::ToggleBugReport)
                         .padding([6, 12])
                         .style(secondary_btn),
                 ]
@@ -2138,4 +3538,88 @@ fn tooltip_box(_theme: &Theme) -> container::Style {
         },
         ..Default::default()
     }
+}
+
+fn footer_link_btn(_theme: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: None,
+        text_color: if hovered {
+            Color::from_rgb8(0xEC, 0xEE, 0xF2)
+        } else {
+            Color::from_rgb8(0x7C, 0x83, 0x94)
+        },
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn read_wayland_clipboard_files() -> Option<Vec<PathBuf>> {
+    for mime in ["text/uri-list", "x-special/gnome-copied-files"] {
+        if let Ok(out) = tokio::process::Command::new("wl-paste")
+            .args(["--no-newline", "--type", mime])
+            .output()
+            .await
+            && out.status.success()
+            && let Ok(text) = String::from_utf8(out.stdout)
+        {
+            let paths = parse_clipboard_file_paths(&text);
+            if !paths.is_empty() {
+                return Some(paths);
+            }
+        }
+    }
+    None
+}
+
+fn parse_clipboard_file_paths(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.eq_ignore_ascii_case("copy")
+            || trimmed.eq_ignore_ascii_case("cut")
+        {
+            continue;
+        }
+        let candidate = if let Some(rest) = trimmed.strip_prefix("file://") {
+            // Strip optional `localhost` authority (`file://localhost/home/...`)
+            let path_part = if let Some(after_host) = rest.strip_prefix("localhost/") {
+                format!("/{after_host}")
+            } else {
+                rest.to_string()
+            };
+            PathBuf::from(percent_decode_uri_path(&path_part))
+        } else {
+            PathBuf::from(trimmed.trim_matches('"').trim_matches('\''))
+        };
+        if candidate.is_file() {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+fn percent_decode_uri_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

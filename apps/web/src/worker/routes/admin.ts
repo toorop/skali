@@ -888,6 +888,20 @@ adminRoutes.delete('/api-keys/:id', async (c) => {
   return c.json({ data: { ok: true } });
 });
 
+/**
+ * Mints a one-time 15-minute magic login URL for the authenticated admin.
+ * Enables 1-click "Open Admin (signed in)" from the Skali app even when Email Sending
+ * is not configured (e.g. free *.workers.dev instances without a custom domain).
+ */
+adminRoutes.post('/magic-login', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const { rawToken } = await createAuthToken(db, user.id, 'login');
+  const baseUrl = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+  const loginUrl = `${baseUrl}/api/auth/verify?token=${encodeURIComponent(rawToken)}`;
+  return c.json({ data: { loginUrl } });
+});
+
 // ---------------------------------------------------------------------------
 // Site settings
 // ---------------------------------------------------------------------------

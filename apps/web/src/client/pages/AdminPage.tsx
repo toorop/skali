@@ -1,4 +1,6 @@
 import {
+  ArrowUpCircle,
+  Bug,
   Check,
   Copy,
   Film,
@@ -40,9 +42,44 @@ function normalizeForFilter(input: string): string {
     .toLowerCase();
 }
 
+function isVersionNewer(latestRaw: string, currentRaw: string): boolean {
+  const parse = (v: string) =>
+    v
+      .replace(/^v/i, '')
+      .split('-')[0]!
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const a = parse(latestRaw);
+  const b = parse(currentRaw);
+  for (let i = 0; i < 3; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return false;
+}
+
+function buildWebBugReportUrl(webVersion: string, lastDesktopVersion: string | null): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
+  const body = [
+    '### Description',
+    '<!-- Describe what happened and how to reproduce it -->',
+    '',
+    '### Diagnostics (auto-filled, no private data)',
+    `- **Skali Web version**: \`${webVersion}\``,
+    `- **Last Skali App version**: \`${lastDesktopVersion || 'n/a'}\``,
+    `- **Browser**: \`${ua}\``,
+  ].join('\n');
+  const params = new URLSearchParams({
+    labels: 'bug',
+    title: '[Web] ',
+    body,
+  });
+  return `https://github.com/toorop/skali/issues/new?${params.toString()}`;
+}
+
 export function AdminPage() {
   const { t, locale } = useI18n();
-  const { user, site, refresh: refreshAuth } = useAuth();
+  const { user, site, system, refresh: refreshAuth } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [tab, setTab] = useState<AdminTab>('videos');
@@ -83,6 +120,8 @@ export function AdminPage() {
   const [createdRawKey, setCreatedRawKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [shareColId, setShareColId] = useState<string | null>(null);
+  const [latestRelease, setLatestRelease] = useState<{ version: string; url: string } | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   // Settings form
   const [siteName, setSiteName] = useState(site.name);
@@ -127,6 +166,28 @@ export function AdminPage() {
       setTab(requestedTab);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (user?.role !== 'admin') return;
+    let cancelled = false;
+    fetch('https://api.github.com/repos/toorop/skali/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then(
+        (r) =>
+          (r.ok ? r.json() : null) as Promise<{ tag_name?: string; html_url?: string } | null> | null,
+      )
+      .then((data) => {
+        if (cancelled || !data?.tag_name) return;
+        const version = data.tag_name.replace(/^v/i, '');
+        const url = data.html_url || 'https://github.com/toorop/skali/releases/latest';
+        setLatestRelease({ version, url });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.role]);
 
   const filteredVideos = useMemo(() => {
     const tokens = normalizeForFilter(adminQuery).split(/\s+/).filter(Boolean);
@@ -380,9 +441,79 @@ export function AdminPage() {
     { id: 'settings', label: t('admin.tabSettings'), icon: <Settings className="h-3.5 w-3.5" /> },
   ];
 
+  const hasWebUpdate = Boolean(
+    latestRelease && system?.webVersion && isVersionNewer(latestRelease.version, system.webVersion),
+  );
+  const hasDesktopUpdate = Boolean(
+    latestRelease &&
+      system?.lastDesktopVersion &&
+      isVersionNewer(latestRelease.version, system.lastDesktopVersion),
+  );
+
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-      <h1 className="mb-5 text-xl font-semibold">{t('admin.title')}</h1>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-xl font-semibold">{t('admin.title')}</h1>
+          {system?.webVersion && (
+            <span className="font-mono text-[11px] text-[var(--muted)]">v{system.webVersion}</span>
+          )}
+        </div>
+        <a
+          href={buildWebBugReportUrl(
+            system?.webVersion || 'unknown',
+            system?.lastDesktopVersion || null,
+          )}
+          target="_blank"
+          rel="noopener"
+          className="inline-flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+        >
+          <Bug className="h-3.5 w-3.5" />
+          <span>{t('admin.reportBug')}</span>
+        </a>
+      </div>
+
+      {!updateBannerDismissed && latestRelease && (hasWebUpdate || hasDesktopUpdate) && (
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-start gap-2.5">
+            <ArrowUpCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div className="space-y-1">
+              {hasWebUpdate && system?.webVersion && (
+                <p>
+                  {t('admin.updateWebBanner')
+                    .replace('{latest}', latestRelease.version)
+                    .replace('{current}', system.webVersion)}
+                </p>
+              )}
+              {hasDesktopUpdate && system?.lastDesktopVersion && (
+                <p>
+                  {t('admin.updateDesktopBanner')
+                    .replace('{latest}', latestRelease.version)
+                    .replace('{current}', system.lastDesktopVersion)}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={latestRelease.url}
+              target="_blank"
+              rel="noopener"
+              className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-medium transition hover:bg-amber-500/25"
+            >
+              {t('admin.updateDownload')}
+            </a>
+            <button
+              type="button"
+              onClick={() => setUpdateBannerDismissed(true)}
+              aria-label={t('common.close')}
+              className="rounded p-1 opacity-70 transition hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="mb-6 flex flex-wrap gap-1.5 border-b pb-3">

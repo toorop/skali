@@ -152,6 +152,10 @@
     "legalCustomNotice": "Additional notice (optional)",
     "legalCustomNoticePlaceholder": "Video licensing, copyright or custom terms…",
     "legalFillCloudflare": "Fill Cloudflare default",
+    "updateWebBanner": "Skali v{latest} is available (running web v{current}). Open the Skali app to update your site in 1 click.",
+    "updateDesktopBanner": "A newer Skali app (v{latest}) is available (last used: v{current}).",
+    "updateDownload": "View release",
+    "reportBug": "Report a bug",
     "searchPlaceholder": "Filter videos to edit (title, tag…)",
     "filterAll": "All"
   },
