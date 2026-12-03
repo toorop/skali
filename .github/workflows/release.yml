@@ -106,7 +106,7 @@ jobs:
         run: |
           ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
           cargo build --manifest-path apps/desktop/Cargo.toml --release --workspace
-      - name: Package Windows NSIS installer & portable zip
+      - name: Install NSIS & package Windows installer + portable zip
         shell: pwsh
         run: |
           $ver = "${{ needs.meta.outputs.version }}"
@@ -119,7 +119,13 @@ jobs:
           Compress-Archive -Path stage-win/* -DestinationPath "dist-release/skali-v$ver-windows-x86_64.zip" -Force
 
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
-          if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
           & $makensis `
             "/DVERSION=$ver" `
             "/DSTAGE_DIR=stage-win" `
@@ -136,7 +142,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }} .dmg)
     needs: meta
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:

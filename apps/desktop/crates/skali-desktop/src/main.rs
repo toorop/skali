@@ -2606,10 +2606,11 @@ impl App {
                             .style(secondary_btn),
                         button(text(s.cf_create_token).size(11))
                             .on_press(Message::OpenUrl(
-                                "https://dash.cloudflare.com/profile/api-tokens".to_string()
+                                "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Skali"
+                                    .to_string()
                             ))
                             .padding([5, 10])
-                            .style(secondary_btn),
+                            .style(primary_btn),
                     ]
                     .spacing(8),
                     text(s.cf_token_permissions_hint)
