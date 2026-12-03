@@ -280,6 +280,7 @@ enum Message {
 
     // Instances
     SetInstanceMode(InstanceViewMode),
+    CloseInstancePanel,
     InstNameChanged(String),
     InstUrlChanged(String),
     InstKeyChanged(String),
@@ -914,6 +915,10 @@ impl App {
                 {
                     return Task::done(Message::CfVerifyToken);
                 }
+                Task::none()
+            }
+            Message::CloseInstancePanel => {
+                self.inst_mode = None;
                 Task::none()
             }
             Message::InstNameChanged(v) => {
@@ -2765,6 +2770,17 @@ impl App {
             Some(InstanceViewMode::Connect) => Some(
                 container(
                     column![
+                        row![
+                            text(s.inst_mode_connect)
+                                .size(14)
+                                .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                            Space::new().width(Length::Fill),
+                            button(text("✕").size(11))
+                                .on_press(Message::CloseInstancePanel)
+                                .padding([3, 8])
+                                .style(secondary_btn),
+                        ]
+                        .align_y(Alignment::Center),
                         text_input(s.instance_name, &self.inst_name)
                             .on_input(Message::InstNameChanged)
                             .size(12)
@@ -2804,9 +2820,17 @@ impl App {
                     CfWizardStep::AskAccount => {
                         cf_col = cf_col
                             .push(
-                                text(s.cf_have_account_q)
-                                    .size(14)
-                                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                row![
+                                    text(s.cf_have_account_q)
+                                        .size(14)
+                                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                    Space::new().width(Length::Fill),
+                                    button(text("✕").size(11))
+                                        .on_press(Message::CloseInstancePanel)
+                                        .padding([3, 8])
+                                        .style(secondary_btn),
+                                ]
+                                .align_y(Alignment::Center),
                             )
                             .push(
                                 text(s.cf_no_account_hint)
@@ -2830,9 +2854,17 @@ impl App {
                     CfWizardStep::CreateAccount => {
                         cf_col = cf_col
                             .push(
-                                text(s.cf_step_account_title)
-                                    .size(14)
-                                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                row![
+                                    text(s.cf_step_account_title)
+                                        .size(14)
+                                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                                    Space::new().width(Length::Fill),
+                                    button(text("✕").size(11))
+                                        .on_press(Message::CloseInstancePanel)
+                                        .padding([3, 8])
+                                        .style(secondary_btn),
+                                ]
+                                .align_y(Alignment::Center),
                             )
                             .push(
                                 text(s.cf_no_account_hint)
@@ -2857,9 +2889,17 @@ impl App {
                     }
                     CfWizardStep::Token if self.cf_verifying => {
                         cf_col = cf_col.push(
-                            text(format!("{}…", s.cf_step1_title))
-                                .size(13)
-                                .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                            row![
+                                text(format!("{}…", s.cf_step1_title))
+                                    .size(13)
+                                    .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                                Space::new().width(Length::Fill),
+                                button(text("✕").size(11))
+                                    .on_press(Message::CloseInstancePanel)
+                                    .padding([3, 8])
+                                    .style(secondary_btn),
+                            ]
+                            .align_y(Alignment::Center),
                         );
                     }
                     CfWizardStep::Token => {
@@ -2874,7 +2914,12 @@ impl App {
                                         .on_press(Message::CfSetStep(CfWizardStep::CreateAccount))
                                         .padding([3, 8])
                                         .style(footer_link_btn),
+                                    button(text("✕").size(11))
+                                        .on_press(Message::CloseInstancePanel)
+                                        .padding([3, 8])
+                                        .style(secondary_btn),
                                 ]
+                                .spacing(8)
                                 .align_y(Alignment::Center),
                             )
                             .push(
@@ -2927,9 +2972,17 @@ impl App {
                         };
                         cf_col = cf_col
                             .push(
-                                text(s.cf_step_r2_title)
-                                    .size(14)
-                                    .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                                row![
+                                    text(s.cf_step_r2_title)
+                                        .size(14)
+                                        .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                                    Space::new().width(Length::Fill),
+                                    button(text("✕").size(11))
+                                        .on_press(Message::CloseInstancePanel)
+                                        .padding([3, 8])
+                                        .style(secondary_btn),
+                                ]
+                                .align_y(Alignment::Center),
                             )
                             .push(
                                 text(s.cf_step_r2_hint)
@@ -2970,7 +3023,12 @@ impl App {
                                     .on_press(Message::CfSetStep(CfWizardStep::Token))
                                     .padding([3, 8])
                                     .style(footer_link_btn),
+                                button(text("✕").size(11))
+                                    .on_press(Message::CloseInstancePanel)
+                                    .padding([3, 8])
+                                    .style(secondary_btn),
                             ]
+                            .spacing(8)
                             .align_y(Alignment::Center),
                         );
 
@@ -3199,9 +3257,17 @@ impl App {
                         cf_col =
                             cf_col
                                 .push(
-                                    text(format!("✓ {}", s.cf_done_title))
-                                        .size(15)
-                                        .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
+                                    row![
+                                        text(format!("✓ {}", s.cf_done_title))
+                                            .size(15)
+                                            .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
+                                        Space::new().width(Length::Fill),
+                                        button(text("✕").size(11))
+                                            .on_press(Message::CloseInstancePanel)
+                                            .padding([3, 8])
+                                            .style(secondary_btn),
+                                    ]
+                                    .align_y(Alignment::Center),
                                 )
                                 .push(
                                     text(format!("{site_url}  (v{ver})"))
