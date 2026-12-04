@@ -6,13 +6,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
 use crate::config::AppConfig;
 use crate::ffmpeg::{DownloadProgress, FfmpegBins};
 use crate::import::{ChapterInput, ImportMetadata};
+use crate::process::{std_command, tokio_command};
+use crate::updates::APP_VERSION;
+
+#[derive(Debug, Clone)]
+pub struct YtdlpUpdateInfo {
+    pub latest_version: String,
+    pub update_available: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,7 +172,8 @@ pub fn managed_ytdlp_path() -> Result<PathBuf> {
     Ok(AppConfig::data_dir()?.join("bin").join(name))
 }
 
-/// Locates `yt-dlp` in priority order: custom configured path -> Skali managed dir -> system PATH.
+/// Locates `yt-dlp` in priority order: custom configured path -> Skali managed dir.
+/// System PATH binaries are intentionally ignored by default for cross-OS version predictability.
 pub fn locate_ytdlp(config: &AppConfig) -> Option<YtdlpBin> {
     if let Some(custom) = &config.custom_ytdlp_path
         && let Ok(bin) = verify_ytdlp(custom, YtdlpSource::Custom)
@@ -179,20 +187,66 @@ pub fn locate_ytdlp(config: &AppConfig) -> Option<YtdlpBin> {
         return Some(bin);
     }
 
-    let sys_name = if cfg!(windows) {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
-    if let Ok(bin) = verify_ytdlp(Path::new(sys_name), YtdlpSource::System) {
-        return Some(bin);
-    }
-
     None
 }
 
+/// Checks GitHub (`yt-dlp/yt-dlp`) for a newer release than `installed.version`.
+pub async fn check_ytdlp_update(installed: &YtdlpBin) -> Result<YtdlpUpdateInfo> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("Skali/{APP_VERSION}"))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let val: Value = client
+        .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("Could not reach GitHub yt-dlp releases")?
+        .error_for_status()?
+        .json()
+        .await?;
+    let latest_version = val
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .context("Missing tag_name in yt-dlp release")?
+        .trim()
+        .to_string();
+    let update_available = is_ytdlp_version_newer(&latest_version, &installed.version);
+    Ok(YtdlpUpdateInfo {
+        latest_version,
+        update_available,
+    })
+}
+
+fn is_ytdlp_version_newer(latest: &str, current: &str) -> bool {
+    let parse_parts = |s: &str| -> Vec<u32> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|p| {
+                p.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<u32>()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let a = parse_parts(latest);
+    let b = parse_parts(current);
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        if av != bv {
+            return av > bv;
+        }
+    }
+    false
+}
+
 fn verify_ytdlp(path: &Path, source: YtdlpSource) -> Result<YtdlpBin> {
-    let out = StdCommand::new(path)
+    let out = std_command(path)
         .arg("--version")
         .output()
         .with_context(|| format!("Failed executing {}", path.display()))?;
@@ -432,7 +486,7 @@ pub async fn fetch_youtube_catalog(
     );
     tracing::debug!(args = ?args, "yt-dlp catalog args");
 
-    let output = Command::new(&ytdlp.path)
+    let output = tokio_command(&ytdlp.path)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -652,7 +706,7 @@ where
     );
     tracing::debug!(args = ?args, "yt-dlp download args");
 
-    let mut child = Command::new(&ytdlp.path)
+    let mut child = tokio_command(&ytdlp.path)
         .args(&args)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
@@ -831,7 +885,7 @@ pub async fn convert_thumbnail_to_webp(
     if let Some(parent) = dest_webp.parent() {
         fs::create_dir_all(parent)?;
     }
-    let out = Command::new(&ffmpeg_bins.ffmpeg)
+    let out = tokio_command(&ffmpeg_bins.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(src_thumb)
         .args([
@@ -1064,5 +1118,13 @@ mod tests {
         assert!(loaded.contains("yt_abc"));
         assert!(!loaded.contains("yt_other"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compares_ytdlp_calver_versions() {
+        assert!(is_ytdlp_version_newer("2026.04.01", "2026.03.17"));
+        assert!(is_ytdlp_version_newer("2026.03.17.1", "2026.03.17"));
+        assert!(!is_ytdlp_version_newer("2026.03.17", "2026.03.17"));
+        assert!(!is_ytdlp_version_newer("2025.12.01", "2026.01.05"));
     }
 }

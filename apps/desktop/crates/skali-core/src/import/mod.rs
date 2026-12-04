@@ -3,8 +3,8 @@ pub mod youtube;
 pub use youtube::{
     YoutubeCatalog, YoutubeCatalogItem, YoutubeCookieSource, YoutubeDownloadOutput,
     YoutubeDownloadProgress, YoutubeHistory, YoutubeJobSource, YtdlpBin, YtdlpSource,
-    convert_thumbnail_to_webp, download_managed_ytdlp, download_youtube_video,
-    fetch_youtube_catalog, locate_ytdlp,
+    YtdlpUpdateInfo, check_ytdlp_update, convert_thumbnail_to_webp, download_managed_ytdlp,
+    download_youtube_video, fetch_youtube_catalog, locate_ytdlp,
 };
 
 use anyhow::Result;

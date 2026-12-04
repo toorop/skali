@@ -76,10 +76,24 @@ pub struct AppConfig {
     pub debug_log_to_file: bool,
     #[serde(default)]
     pub cloudflare_api_token: Option<String>,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
 }
 
 fn default_upload_concurrency() -> usize {
     6
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        1.0
+    } else {
+        scale.clamp(0.9, 1.5)
+    }
 }
 
 impl Default for AppConfig {
@@ -96,6 +110,7 @@ impl Default for AppConfig {
             upload_concurrency: default_upload_concurrency(),
             debug_log_to_file: false,
             cloudflare_api_token: None,
+            ui_scale: default_ui_scale(),
         }
     }
 }
@@ -135,8 +150,9 @@ impl AppConfig {
         }
         let raw = fs::read_to_string(path)
             .with_context(|| format!("Failed reading config at {}", path.display()))?;
-        let cfg: Self = toml::from_str(&raw)
+        let mut cfg: Self = toml::from_str(&raw)
             .with_context(|| format!("Invalid TOML config at {}", path.display()))?;
+        cfg.ui_scale = clamp_ui_scale(cfg.ui_scale);
         Ok(cfg)
     }
 

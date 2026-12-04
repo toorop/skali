@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::AppConfig;
+use crate::process::std_command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FfmpegSource {
@@ -21,8 +21,35 @@ pub struct FfmpegBins {
     pub source: FfmpegSource,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedFfmpegMeta {
+    pub release_tag: String,
+    pub published_date: String,
+    pub version: String,
+}
+
 pub fn managed_ffmpeg_dir() -> Result<PathBuf> {
     Ok(AppConfig::data_dir()?.join("ffmpeg"))
+}
+
+pub fn managed_ffmpeg_meta_path() -> Result<PathBuf> {
+    Ok(managed_ffmpeg_dir()?.join("skali-ffmpeg-meta.json"))
+}
+
+pub fn read_managed_ffmpeg_meta() -> Option<ManagedFfmpegMeta> {
+    let path = managed_ffmpeg_meta_path().ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn write_managed_ffmpeg_meta(meta: &ManagedFfmpegMeta) -> Result<()> {
+    let path = managed_ffmpeg_meta_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_string_pretty(meta)?;
+    std::fs::write(path, body)?;
+    Ok(())
 }
 
 pub fn binary_name(base: &str) -> String {
@@ -33,6 +60,12 @@ pub fn binary_name(base: &str) -> String {
     }
 }
 
+/// Locates FFmpeg + FFprobe in priority order:
+/// 1. User-configured custom path (`custom_ffmpeg_path`)
+/// 2. Skali-managed binaries (`data_dir/ffmpeg/`)
+///
+/// System PATH binaries are intentionally ignored by default so encoding capabilities
+/// (codecs, filters, hardware encoders) remain 100% predictable across machines and OSes.
 pub fn locate_ffmpeg(config: &AppConfig) -> Option<FfmpegBins> {
     // 1. Custom path configured by the user
     if let Some(custom_ff) = &config.custom_ffmpeg_path {
@@ -57,7 +90,11 @@ pub fn locate_ffmpeg(config: &AppConfig) -> Option<FfmpegBins> {
         }
     }
 
-    // 3. System PATH
+    None
+}
+
+/// Explicitly probes the system `PATH` for FFmpeg + FFprobe (used by CI/integration tests).
+pub fn locate_system_ffmpeg() -> Option<FfmpegBins> {
     let ff = PathBuf::from(binary_name("ffmpeg"));
     let fp = PathBuf::from(binary_name("ffprobe"));
     verify_pair(&ff, &fp, FfmpegSource::System).ok()
@@ -71,7 +108,7 @@ fn sibling_ffprobe(ffmpeg_path: &Path) -> PathBuf {
 }
 
 pub fn verify_pair(ffmpeg: &Path, ffprobe: &Path, source: FfmpegSource) -> Result<FfmpegBins> {
-    let out = Command::new(ffmpeg)
+    let out = std_command(ffmpeg)
         .arg("-version")
         .output()
         .with_context(|| format!("Could not execute {}", ffmpeg.display()))?;
@@ -79,7 +116,7 @@ pub fn verify_pair(ffmpeg: &Path, ffprobe: &Path, source: FfmpegSource) -> Resul
         anyhow::bail!("ffmpeg exited with non-zero status");
     }
 
-    let fp_out = Command::new(ffprobe)
+    let fp_out = std_command(ffprobe)
         .arg("-version")
         .output()
         .with_context(|| format!("Could not execute {}", ffprobe.display()))?;
