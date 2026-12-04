@@ -14,6 +14,7 @@ import type {
   Visibility,
 } from '../../lib/types';
 import { ShareDialog } from '../video/ShareDialog';
+import { TagInput } from './TagInput';
 
 interface VideoEditorPanelProps {
   videoId: string;
@@ -45,7 +46,8 @@ export function VideoEditorPanel({
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<Visibility>('draft');
   const [recordedAt, setRecordedAt] = useState('');
-  const [tagsText, setTagsText] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [chaptersText, setChaptersText] = useState('');
   const [allowComments, setAllowComments] = useState(true);
   const [allowEmbed, setAllowEmbed] = useState(true);
@@ -70,8 +72,11 @@ export function VideoEditorPanel({
         tags: string[];
         chapters: Array<{ startSec: number; title: string }>;
       }>(`/api/admin/videos/${videoId}/access`),
+      apiRequest<{ tags: Array<{ id: string; name: string; slug: string }> }>('/api/videos/tags').catch(
+        () => ({ tags: [] }),
+      ),
     ])
-      .then(([vData, aData]) => {
+      .then(([vData, aData, allTagsData]) => {
         if (cancelled) return;
         const v = vData.video;
         setTitle(v.title);
@@ -87,7 +92,8 @@ export function VideoEditorPanel({
         setSelectedCollections(aData.collectionIds);
         setAllowedGroups(aData.groupIds);
         setAllowedUsers(aData.userIds);
-        setTagsText(aData.tags.join(', '));
+        setTags(aData.tags);
+        setAvailableTags(allTagsData.tags.map((tag) => tag.name));
         setChaptersText(
           aData.chapters.map((ch) => `${formatDuration(ch.startSec)} ${ch.title}`).join('\n'),
         );
@@ -126,10 +132,7 @@ export function VideoEditorPanel({
     setSaving(true);
     setSavedNotice(false);
     try {
-      const tags = tagsText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const cleanedTags = tags.map((s) => s.trim()).filter(Boolean);
 
       const chapters = chaptersText
         .split(/\r?\n/)
@@ -155,7 +158,7 @@ export function VideoEditorPanel({
           allowComments,
           allowEmbed,
           allowDownload,
-          tags,
+          tags: cleanedTags,
           chapters,
           collectionIds: selectedCollections,
           access: {
@@ -199,6 +202,10 @@ export function VideoEditorPanel({
           }),
         );
       }
+      setAvailableTags((prev) => {
+        const merged = new Set([...prev, ...cleanedTags]);
+        return [...merged].sort((a, b) => a.localeCompare(b));
+      });
       setSavedNotice(true);
       onSaved();
       setTimeout(() => setSavedNotice(false), 2500);
@@ -396,12 +403,13 @@ export function VideoEditorPanel({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs text-[var(--muted)]">{t('admin.tagsField')}</label>
-            <input
-              type="text"
-              value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
-              placeholder="vacances, famille, bretagne"
-              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm"
+            <TagInput
+              value={tags}
+              suggestions={availableTags}
+              onChange={setTags}
+              placeholder={t('admin.tagsPlaceholder')}
+              createLabel={(tag) => t('admin.tagsCreate').replace('{tag}', tag)}
+              removeAriaLabel={(tag) => t('admin.tagsRemove').replace('{tag}', tag)}
             />
           </div>
 
