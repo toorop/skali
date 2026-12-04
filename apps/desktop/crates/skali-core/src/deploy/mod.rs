@@ -2169,10 +2169,9 @@ pub fn reconstruct_discovered_instance(
             None
         };
         (url, custom)
-    } else if let Some(sub) = workers_subdomain.filter(|s| !s.trim().is_empty()) {
-        (format!("https://{script_name}.{sub}.workers.dev"), None)
     } else {
-        return None;
+        let sub = workers_subdomain.filter(|s| !s.trim().is_empty())?;
+        (format!("https://{script_name}.{sub}.workers.dev"), None)
     };
 
     let d1_database_name = d1_names
@@ -2293,20 +2292,18 @@ pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredS
             }
 
             // Enrich site_name / admin_email from D1 if missing or generic
-            if item.admin_email.is_empty()
+            if (item.admin_email.is_empty()
                 || item.admin_email == "admin@example.com"
-                || item.site_name == item.script_name
-            {
-                if let Ok((d1_site, d1_admin)) = cf
+                || item.site_name == item.script_name)
+                && let Ok((d1_site, d1_admin)) = cf
                     .read_d1_site_metadata(&acc.id, &item.d1_database_id)
                     .await
-                {
-                    if let Some(sn) = d1_site {
-                        item.site_name = sn;
-                    }
-                    if let Some(ae) = d1_admin {
-                        item.admin_email = ae;
-                    }
+            {
+                if let Some(sn) = d1_site {
+                    item.site_name = sn;
+                }
+                if let Some(ae) = d1_admin {
+                    item.admin_email = ae;
                 }
             }
 
