@@ -1,5 +1,6 @@
 ---
-import { DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
+// The demo video is a click-to-play poster: the player and its HLS stream (several MB) load only when the visitor asks.
+import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
 ---
 
 <div class="stage">
@@ -11,15 +12,13 @@ import { DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
 		</div>
 
 		{DEMO_VIDEO_EMBED_URL ? (
-			<div class="video-box">
-				<iframe
-					src={DEMO_VIDEO_EMBED_URL}
-					title={DEMO_VIDEO_TITLE}
-					allow="fullscreen; autoplay; picture-in-picture"
-					allowfullscreen
-					loading="eager"
-					referrerpolicy="strict-origin-when-cross-origin"
-				></iframe>
+			<div class="video-box" data-facade data-embed={DEMO_VIDEO_EMBED_URL} data-title={DEMO_VIDEO_TITLE}>
+				<button class="facade" type="button" aria-label={`Play the Skali demo video (${DEMO_VIDEO.durationText})`}>
+					<img src={DEMO_VIDEO.poster} alt="" width={DEMO_VIDEO.posterWidth} height={DEMO_VIDEO.posterHeight} decoding="async" fetchpriority="high" />
+					<span class="facade-play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"></path></svg></span>
+					<span class="facade-label" aria-hidden="true">Watch the demo · {DEMO_VIDEO.durationText}</span>
+				</button>
+				<noscript><iframe src={DEMO_VIDEO_EMBED_URL} title={DEMO_VIDEO_TITLE} allow="fullscreen; autoplay; picture-in-picture" allowfullscreen loading="lazy"></iframe></noscript>
 			</div>
 		) : (
 			<div class="cinema-preview" role="region" aria-label="Skali platform architecture preview">
@@ -75,6 +74,22 @@ import { DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
 	</div>
 </div>
 
+<script>
+	// Swap the poster for the real player on click, and start playback (the embed honours ?autoplay=1).
+	for (const box of document.querySelectorAll<HTMLElement>('.video-box[data-embed]')) {
+		box.querySelector('.facade')?.addEventListener('click', () => {
+			const iframe = document.createElement('iframe');
+			iframe.src = `${box.dataset.embed}?autoplay=1`;
+			iframe.title = box.dataset.title ?? '';
+			iframe.allow = 'fullscreen; autoplay; picture-in-picture';
+			iframe.allowFullscreen = true;
+			iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+			box.replaceChildren(iframe);
+			iframe.focus();
+		}, { once: true });
+	}
+</script>
+
 <style>
 	.stage { max-width: 1120px; margin: 0 auto; }
 	.window { border-radius: 14px; overflow: hidden; background: #0d0f14; border: 1px solid var(--s-line); box-shadow: 0 28px 70px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.03); }
@@ -85,7 +100,15 @@ import { DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downloads';
 	.badge { display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--s-amber-hi); background: var(--s-amber-dim); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 999px; padding: 7px 10px 5px; white-space: nowrap; }
 
 	.video-box { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; }
-	.video-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+	/* :global because the iframe is created by the script below, without Astro's scoping attribute. */
+	.video-box :global(iframe) { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+	.facade { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: #000; cursor: pointer; display: grid; place-items: center; }
+	.facade img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.72; transition: opacity 0.2s; }
+	.facade:hover img, .facade:focus-visible img { opacity: 0.85; }
+	.facade-play { position: relative; width: 84px; height: 84px; border-radius: 50%; background: linear-gradient(135deg, #fbbf24, #f59e0b); color: #0b0c0f; display: grid; place-items: center; box-shadow: 0 14px 40px rgba(245, 158, 11, 0.4); transition: transform 0.15s; }
+	.facade:hover .facade-play { transform: scale(1.06); }
+	.facade-play svg { width: 36px; height: 36px; margin-left: 4px; }
+	.facade-label { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 14px; border-radius: 999px; background: rgba(11, 12, 15, 0.78); color: var(--s-ink); font-size: 14px; font-weight: 600; white-space: nowrap; }
 
 	.cinema-preview { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 20px; padding: clamp(18px, 2.5vw, 28px); background: radial-gradient(circle at 22% 18%, rgba(245, 158, 11, 0.12), transparent 52%), #0d0f14; }
 	.preview-left { display: flex; flex-direction: column; gap: 12px; }

@@ -1,10 +1,34 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import sitemap from '@astrojs/sitemap';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { umamiAttrs, tagLinksScript } from './src/lib/analytics.mjs';
 
 const umami = umamiAttrs();
 const linksScript = tagLinksScript();
+
+// <lastmod> for the sitemap: the date of the last git commit that touched the page's source file.
+// Declaring @astrojs/sitemap here replaces the one Starlight adds on its own (same output, plus lastmod).
+function sourceFile(pathname) {
+	const p = pathname.replace(/^\/|\/$/g, '');
+	const candidates = !p
+		? ['src/pages/index.astro']
+		: p === 'docs'
+			? ['src/content/docs/docs/index.md']
+			: p.startsWith('docs/')
+				? [`src/content/docs/${p}.md`, `src/content/docs/${p}.mdx`]
+				: [`src/pages/${p}.md`, `src/pages/${p}.astro`];
+	return candidates.find((f) => existsSync(f));
+}
+function lastCommitDate(file) {
+	try {
+		return execFileSync('git', ['log', '-1', '--format=%cI', '--', file], { encoding: 'utf8' }).trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 // Home page and marketing pages are plain Astro pages (src/pages); the docs under /docs/ use
 // Starlight. URLs are lowercase, hyphenated, with trailing slashes everywhere.
@@ -12,6 +36,13 @@ export default defineConfig({
 	site: 'https://skali.dppst.com',
 	trailingSlash: 'always',
 	integrations: [
+		sitemap({
+			serialize(item) {
+				const file = sourceFile(new URL(item.url).pathname);
+				const lastmod = file && lastCommitDate(file);
+				return lastmod ? { ...item, lastmod } : item;
+			},
+		}),
 		starlight({
 			title: 'Skali',
 			description: 'Sovereign, open-source YouTube and Vimeo alternative on your own Cloudflare account. One-click deploy, zero egress fees, zero cookie banner.',
@@ -72,6 +103,13 @@ export default defineConfig({
 						'docs/faq',
 						'docs/changelog',
 						{ label: 'About Skali', link: '/about/' },
+					],
+				},
+				{
+					label: 'Compare',
+					items: [
+						{ label: 'YouTube alternative', link: '/youtube-alternative/' },
+						{ label: 'Skali vs Vimeo, YouTube & Stream', link: '/skali-vs-vimeo-youtube/' },
 					],
 				},
 			],

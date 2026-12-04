@@ -1,12 +1,17 @@
 ---
 layout: ../layouts/Article.astro
 title: Skali vs Vimeo, YouTube & Cloudflare Stream
+metaTitle: "Vimeo & Cloudflare Stream Alternative: Real Costs | Skali"
 description: Real storage and bandwidth costs, privacy, 4K HLS quality, and honest trade-offs between Skali on Cloudflare R2 and hosted video platforms.
 updated: 2026-12-03
 kind: article
 ---
 
 Skali lets you run your own video platform on your Cloudflare account instead of paying a monthly SaaS fee or trading your viewers' privacy for ads. Here is how it compares on real numbers, privacy, and honest trade-offs.
+
+If you are looking for a **Vimeo alternative** without a monthly subscription, or a cheaper option than **Cloudflare Stream** for a growing library, the main difference is simple: with Skali you pay Cloudflare R2 storage only, and viewer bandwidth stays free.
+
+![Skali web player playing a 4K HLS video with timeline preview, AirPlay, Chromecast, Embed and Share controls](../assets/screenshots/web-player.png)
 
 ## Side-by-side comparison
 
@@ -16,7 +21,7 @@ Skali lets you run your own video platform on your Cloudflare account instead of
 | **Storage pricing** | 10 GB free, then **$0.015/GB/mo** | Plan quotas &amp; caps | Unlimited (re-compressed) | $5 per 1,000 min stored |
 | **Bandwidth / egress** | **$0 / TB** (zero R2 egress fees) | Bandwidth limits on plans | Free (with ads/tracking) | $1 per 1,000 min delivered |
 | **Ads &amp; cookie banners** | **None** (0 tracking cookies) | Third-party cookies | Ads, tracking, recommendations | Depends on your site |
-| **Private &amp; family sharing** | 4 modes + revocable secret links | Password / domain rules | Google account or non-revocable link | Custom auth required |
+| **Private &amp; family sharing** | 4 modes + revocable secret links | Password / domain rules | Google account or one shared unlisted link | Custom auth required |
 | **4K adaptive HLS** | Yes (encoded locally on your GPU) | Higher tiers | Aggressive re-compression | Up to 1080p/4K billed by minute |
 | **Ownership** | 100% on your domain &amp; Cloudflare | Hosted on Vimeo | Hosted on YouTube | Hosted on Cloudflare Stream |
 
@@ -44,7 +49,7 @@ Skali flips both costs:
 
 - **No algorithmic rabbit hole**: when a family video or client presentation finishes, Skali never recommends clickbait from strangers.
 - **No cookie banner**: public and secret-link viewers receive zero cookies. Views are counted with a daily anonymous HMAC hash and zero stored IP addresses.
-- **Revocable secret links**: unlike YouTube's unlisted URLs (which stay open forever unless you delete and re-upload the video), Skali lets you create, expire, or revoke secret links on any video or collection at any time.
+- **Revocable secret links**: unlike YouTube's single unlisted URL (which you can only cut off for everyone at once, by making the video private or deleting it), Skali lets you create, expire, or revoke secret links on any video or collection at any time.
 
 ## Honest trade-offs: when Skali is not the right fit
 

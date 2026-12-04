@@ -2,7 +2,8 @@
 import Base from '../layouts/Base.astro';
 import DemoStage from '../components/DemoStage.astro';
 import ScreenshotCarousel from '../components/ScreenshotCarousel.astro';
-import { DOWNLOADS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
+import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE, DOWNLOADS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
+import { AUTHOR, AUTHOR_ID, SITE_URL, SOFTWARE_ID, WEBSITE_ID } from '../lib/schema';
 import shotWebHome from '../assets/screenshots/web-home.png';
 import shotWebPlayer from '../assets/screenshots/web-player.png';
 import shotDesktopQueue from '../assets/screenshots/desktop-queue.png';
@@ -49,7 +50,7 @@ const gallerySlides = [
 
 const title = 'Skali: Open-source YouTube & Vimeo alternative on Cloudflare';
 const description =
-	'Self-hosted, ad-free video hosting on your own Cloudflare account in one click. Pure-Rust desktop app, local GPU HLS encoding, zero R2 egress fees, and zero cookie banners. MIT licensed.';
+	'Self-hosted, ad-free video hosting on your own Cloudflare account, deployed in one click. Local GPU encoding, $0 egress fees, no cookie banner. MIT.';
 
 const faqs = [
 	{
@@ -66,7 +67,7 @@ const faqs = [
 	},
 	{
 		q: 'Which languages does Skali support?',
-		a: 'Both the Skali web platform and the desktop app ship in English and French in v1.0. More languages are planned based on community demand: open a GitHub issue to request your language.',
+		a: 'Both the Skali web platform and the desktop app ship in English and French. More languages are planned based on community demand: open a GitHub issue to request your language.',
 	},
 ];
 
@@ -74,15 +75,16 @@ const jsonLd = [
 	{
 		'@context': 'https://schema.org',
 		'@type': 'WebSite',
-		'@id': 'https://skali.dppst.com/#website',
+		'@id': WEBSITE_ID,
 		name: 'Skali',
 		url: 'https://skali.dppst.com/',
 		description,
+		publisher: { '@id': AUTHOR_ID },
 	},
 	{
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
-		'@id': 'https://skali.dppst.com/#software',
+		'@id': SOFTWARE_ID,
 		name: 'Skali',
 		softwareVersion: SKALI_VERSION,
 		description,
@@ -93,8 +95,36 @@ const jsonLd = [
 		url: 'https://skali.dppst.com/',
 		downloadUrl: RELEASES_PAGE,
 		offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-		author: { '@type': 'Person', '@id': 'https://skali.dppst.com/about/#author', name: 'Stéphane Depierrepont', url: 'https://skali.dppst.com/about/' },
+		screenshot: new URL(shotWebPlayer.src, SITE_URL).href,
+		image: 'https://skali.dppst.com/og.jpg',
+		sameAs: [GITHUB_REPO],
+		author: AUTHOR,
 	},
+	{
+		'@context': 'https://schema.org',
+		'@type': 'SoftwareSourceCode',
+		name: 'Skali source code',
+		codeRepository: GITHUB_REPO,
+		programmingLanguage: ['Rust', 'TypeScript'],
+		license: 'https://opensource.org/licenses/MIT',
+		targetProduct: { '@id': SOFTWARE_ID },
+		author: { '@id': AUTHOR_ID },
+	},
+	...(DEMO_VIDEO_EMBED_URL
+		? [
+				{
+					'@context': 'https://schema.org',
+					'@type': 'VideoObject',
+					name: DEMO_VIDEO_TITLE,
+					description: DEMO_VIDEO.description,
+					thumbnailUrl: new URL(DEMO_VIDEO.poster, SITE_URL).href,
+					uploadDate: DEMO_VIDEO.uploadDate,
+					duration: DEMO_VIDEO.duration,
+					embedUrl: DEMO_VIDEO_EMBED_URL,
+					publisher: { '@id': AUTHOR_ID },
+				},
+			]
+		: []),
 	{
 		'@context': 'https://schema.org',
 		'@type': 'FAQPage',
@@ -217,7 +247,7 @@ const jsonLd = [
 				<div class="prop">
 					<h3>Multilingual &amp; community-driven</h3>
 					<p>
-						Both the Web platform and the Skali app ship in <strong>English and French</strong> in v1.0, with automatic
+						Both the Web platform and the Skali app ship in <strong>English and French</strong>, with automatic
 						language detection and switching. Need another language?{' '}
 						<a href={`${GITHUB_REPO}/issues`}>Open an issue on GitHub</a>: new languages are prioritized directly from
 						user requests.
@@ -266,7 +296,7 @@ const jsonLd = [
 					<dl>
 						<div><dt>Cost</dt><dd>Paid by your viewers' attention and personal data</dd></div>
 						<div><dt>Privacy &amp; embeds</dt><dd>Heavy tracking cookies, suggested third-party videos</dd></div>
-						<div><dt>Private family sharing</dt><dd>Requires Google accounts; unlisted links aren't revocable</dd></div>
+						<div><dt>Private family sharing</dt><dd>Requires Google accounts; unlisted links can't be revoked per person</dd></div>
 						<div><dt>Ownership</dt><dd>Subject to automated takedowns and re-compression</dd></div>
 					</dl>
 				</div>

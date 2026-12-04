@@ -8,6 +8,18 @@ export const RELEASES_PAGE = `${GITHUB_REPO}/releases/latest`;
 // (e.g. 'https://video.dppst.com/embed/abc123') to replace the cinema preview on the home page.
 export const DEMO_VIDEO_EMBED_URL = 'https://video.dppst.com/embed/9pxAZBfWb3I2';
 export const DEMO_VIDEO_TITLE = 'Skali — Full Demo (1-Click Cloudflare Deploy, 4K HLS Upload & YouTube Import)';
+// Metadata of the demo video, for the click-to-play poster and the VideoObject JSON-LD. The poster is a copy of
+// the video's cover stored in public/ (the cover URL on video.dppst.com is signed and expires).
+export const DEMO_VIDEO = {
+	poster: '/demo-poster.webp',
+	posterWidth: 1280,
+	posterHeight: 720,
+	uploadDate: '2026-12-03T16:30:38Z',
+	duration: 'PT3M23S',
+	durationText: '3 min 23 s',
+	description:
+		'Full walkthrough of Skali: 1-click deployment to your own Cloudflare account (Workers + D1 + private R2), local GPU/CPU adaptive HLS encoding, fine-grained sharing and embeds, 1-click YouTube import, and privacy-by-design playback with zero ads and zero cookie banners.',
+} as const;
 
 const BASE = `${GITHUB_REPO}/releases/download/v${SKALI_VERSION}`;
 

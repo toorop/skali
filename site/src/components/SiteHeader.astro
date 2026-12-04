@@ -13,6 +13,17 @@ import { GITHUB_REPO } from '../lib/downloads';
 			<a href="/about/">About</a>
 			<a href={GITHUB_REPO}>GitHub</a>
 			<a class="btn btn-solid" href="/#download">Download</a>
+			<!-- Below 760px the links above are hidden: this menu (no JavaScript) gives access to them. -->
+			<details class="menu">
+				<summary aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></summary>
+				<div class="menu-panel">
+					<a href="/docs/">Docs</a>
+					<a href="/youtube-alternative/">YouTube alternative</a>
+					<a href="/skali-vs-vimeo-youtube/">Cost comparison</a>
+					<a href="/about/">About</a>
+					<a href={GITHUB_REPO}>GitHub</a>
+				</div>
+			</details>
 		</nav>
 	</div>
 </header>
@@ -20,11 +31,22 @@ import { GITHUB_REPO } from '../lib/downloads';
 <style>
 	.top { border-bottom: 1px solid rgba(38, 43, 56, 0.7); background: rgba(17, 19, 24, 0.92); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 30; }
 	.top .wrap { display: flex; align-items: center; height: 64px; gap: 28px; }
-	.brand { display: flex; align-items: center; gap: 10px; color: var(--s-ink); text-decoration: none; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
+	.brand { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--s-ink); text-decoration: none; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
 	.brand :global(svg) { width: 30px; height: 27px; }
 	nav { margin-left: auto; display: flex; align-items: center; gap: 24px; font-size: 15px; }
 	nav a { text-decoration: none; color: var(--s-ink-2); }
 	nav a:hover { color: var(--s-ink); }
 	nav a.btn-solid { color: #0b0c0f; padding: 10px 16px; }
-	@media (max-width: 760px) { nav a:not(.btn) { display: none; } }
+	.menu { display: none; position: relative; }
+	.menu summary { list-style: none; display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--s-line-hi); border-radius: 9px; color: var(--s-ink); cursor: pointer; }
+	.menu summary::-webkit-details-marker { display: none; }
+	.menu summary svg { width: 22px; height: 22px; }
+	.menu-panel { position: absolute; right: 0; top: calc(100% + 8px); min-width: 220px; display: grid; padding: 6px; background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 12px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5); }
+	.menu-panel a { display: block; padding: 12px 14px; border-radius: 8px; font-size: 16px; color: var(--s-ink); }
+	.menu-panel a:hover { background: var(--s-panel-hi); }
+	@media (max-width: 760px) {
+		nav { gap: 10px; }
+		nav > a:not(.btn) { display: none; }
+		.menu { display: block; }
+	}
 </style>

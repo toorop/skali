@@ -20,7 +20,7 @@ Skali is a free, open-source (MIT) video hosting platform that runs entirely on 
 - **No cloud transcoding bills**: encoding happens once on your own machine before upload.
 - **Zero D1 hits per video segment**: private streams use stateless HMAC-SHA256 media tokens; public videos and embeds leverage Cloudflare's shared edge cache.
 - **Privacy by design**: zero ads, zero third-party trackers, zero cookie banners.
-- **Multilingual**: both the web interface and the desktop app ship in **English and French** in v1.0. More languages will be added based on community demand: [request your language on GitHub](https://github.com/toorop/skali/issues).
+- **Multilingual**: both the web interface and the desktop app ship in **English and French**. More languages will be added based on community demand: [request your language on GitHub](https://github.com/toorop/skali/issues).
 
 ## Where to start
 

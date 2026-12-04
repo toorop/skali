@@ -25,7 +25,7 @@ Every release ships with a `SHA256SUMS.txt` manifest so you can verify file inte
 
 ### macOS Gatekeeper (Sequoia & Sonoma)
 
-Skali v1.0 is not yet Apple-notarized. When you open `Skali.app` the first time, macOS will block it because it comes from an unidentified developer. You have two clean ways to allow it:
+Skali is not yet Apple-notarized. When you open `Skali.app` the first time, macOS will block it because it comes from an unidentified developer. You have two clean ways to allow it:
 
 **Option A: System Settings (no Terminal)**
 1. Try opening **Skali** from `/Applications`, then dismiss the warning.

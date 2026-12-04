@@ -1,10 +1,56 @@
 ---
-// Starlight's <head>, plus the Markdown version of the page for AI assistants.
+// Starlight's <head>, plus:
+// - the Markdown version of the page for AI assistants;
+// - TechArticle + BreadcrumbList JSON-LD on every docs page;
+// - noindex and no canonical on the 404 page;
+// - a preload of the main web font (avoids a layout shift when it swaps in).
 import Default from '@astrojs/starlight/components/Head.astro';
+import fontUrl from '@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2?url';
 import { markdownUrl } from '../../lib/markdown';
+import { AUTHOR, SITE_URL, SOFTWARE_ID, WEBSITE_ID } from '../../lib/schema';
 
-const { id } = Astro.locals.starlightRoute;
+const route = Astro.locals.starlightRoute;
+const { id, entry, lastUpdated } = route;
+const is404 = id === '404';
+
+if (is404) {
+	// Starlight emits a canonical to /404/, a URL that does not exist: drop it and keep the page out of the index.
+	route.head = route.head.filter((h) => !(h.tag === 'link' && h.attrs?.rel === 'canonical'));
+}
+
+const url = `${SITE_URL}/${id.replace(/\/index$/, '')}/`;
+const isOverview = id === 'docs' || id === 'docs/index';
+const crumbs = [
+	{ name: 'Skali', item: `${SITE_URL}/` },
+	{ name: 'Docs', item: `${SITE_URL}/docs/` },
+	...(isOverview ? [] : [{ name: entry.data.title, item: url }]),
+];
+const jsonLd = is404
+	? []
+	: [
+			{
+				'@context': 'https://schema.org',
+				'@type': 'TechArticle',
+				headline: entry.data.title,
+				description: entry.data.description,
+				url,
+				image: `${SITE_URL}/og.jpg`,
+				...(lastUpdated ? { dateModified: lastUpdated.toISOString().slice(0, 10) } : {}),
+				inLanguage: 'en',
+				author: AUTHOR,
+				publisher: { '@id': AUTHOR['@id'] },
+				about: { '@id': SOFTWARE_ID },
+				isPartOf: { '@id': WEBSITE_ID },
+			},
+			{
+				'@context': 'https://schema.org',
+				'@type': 'BreadcrumbList',
+				itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.name, item: c.item })),
+			},
+		];
 ---
 
+<link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
 <Default />
-<link rel="alternate" type="text/markdown" href={markdownUrl(id)} />
+{is404 ? <meta name="robots" content="noindex" /> : <link rel="alternate" type="text/markdown" href={markdownUrl(id)} />}
+{jsonLd.map((data) => <script type="application/ld+json" set:html={JSON.stringify(data)} />)}

@@ -7,6 +7,7 @@ import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import BetaBanner from '../components/BetaBanner.astro';
 import { umamiAttrs, tagLinksScript } from '../lib/analytics.mjs';
+import fontUrl from '@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2?url';
 
 const umami = umamiAttrs();
 const linksScript = tagLinksScript();
@@ -28,6 +29,7 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="dark" />
 		<title>{title}</title>
+		<link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
 		<meta name="description" content={description} />
 		<link rel="canonical" href={canonical} />
 		<link rel="icon" href="/favicon.ico" sizes="32x32" />

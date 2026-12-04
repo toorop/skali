@@ -17,7 +17,7 @@ No. You can deploy Skali on your free `*.workers.dev` subdomain and open `/admin
 ## Languages
 
 ### Which languages are supported?
-Both the Skali web platform and the desktop app ship in **English** and **French** in v1.0.
+Both the Skali web platform and the desktop app ship in **English** and **French**.
 
 ### Can you add my language?
 Yes! New languages are prioritized directly from community requests. [Open an issue on GitHub](https://github.com/toorop/skali/issues) mentioning the language you would like (and let us know if you want to help review translations).
@@ -25,7 +25,7 @@ Yes! New languages are prioritized directly from community requests. [Open an is
 ## Security & OS warnings
 
 ### Why do Windows SmartScreen or macOS Gatekeeper show a warning?
-Paid code-signing certificates and Apple Developer notarization cost recurring annual fees, and Skali v1.0 is an independent, unfunded MIT open-source project. Every release is built transparently in public GitHub Actions workflows from the open source code and ships with `SHA256SUMS.txt`. See [Download &amp; install](/docs/install/) for the exact first-launch steps on Windows and macOS Sequoia.
+Paid code-signing certificates and Apple Developer notarization cost recurring annual fees, and Skali is an independent, unfunded MIT open-source project. Every release is built transparently in public GitHub Actions workflows from the open source code and ships with `SHA256SUMS.txt`. See [Download &amp; install](/docs/install/) for the exact first-launch steps on Windows and macOS Sequoia.
 
 ## Usage & troubleshooting
 

@@ -1,20 +1,22 @@
 ---
 layout: ../layouts/Article.astro
 title: A private, ad-free YouTube alternative
-metaTitle: "Skali: Private, Ad-Free YouTube Alternative (Self-Hosted on Cloudflare)"
-description: Looking for a self-hosted YouTube alternative for family videos, client cuts, or clean website embeds? Run Skali on your own Cloudflare account with zero ads, zero cookie banners, and $0 egress fees.
+metaTitle: "Skali: Self-Hosted, Ad-Free YouTube Alternative"
+description: A free, open-source YouTube alternative on your own Cloudflare account. Private family sharing, ad-free embeds, no cookie banner, $0 egress fees.
 updated: 2026-12-03
 kind: article
 ---
 
 **Skali is a free, open-source YouTube alternative that runs on your own Cloudflare account.** It gives you a clean, private cinema for family, clients, or your audience, with zero ads, zero tracking cookies, and zero bandwidth fees on Cloudflare R2.
 
+![Skali video catalog in a dark cinema theme, with 4K and visibility badges on each video](../assets/screenshots/web-home.png)
+
 ## Why people look for a YouTube alternative
 
 YouTube works well when you want algorithmic discovery from strangers. It works poorly when you simply want to host and share videos cleanly:
 
 - **Ads and distractions**: YouTube shows pre-roll ads and promotes unrelated videos the moment yours ends.
-- **Weak privacy for unlisted videos**: anyone who forwards an unlisted YouTube URL keeps access forever unless you delete and re-upload the video. Private YouTube videos force every grandparent or client to sign in with a Google account.
+- **Weak privacy for unlisted videos**: an unlisted YouTube link cannot be revoked for one person. To cut off someone who received it, you have to switch the video to private or delete it, which cuts everyone off. And private YouTube videos force every grandparent or client to sign in with a Google account.
 - **Heavy tracking and cookie banners**: embedding a YouTube player on your website pulls in Google cookies and third-party scripts.
 - **Unpredictable moderation and re-compression**: automated copyright claims, sudden account restrictions, and aggressive bitrate reduction on 1080p uploads.
 
@@ -33,7 +35,7 @@ Skali takes a different path:
 | Feature | Skali (your Cloudflare account) | YouTube |
 | --- | --- | --- |
 | **Ads &amp; recommendations** | None | Pre-roll ads and suggested videos |
-| **Private sharing without accounts** | Revocable secret links (optional expiry) | No (unlisted links cannot be revoked) |
+| **Private sharing without accounts** | Revocable secret links (optional expiry) | No (one unlisted link for everyone, no per-person revocation) |
 | **Group &amp; family access** | Passwordless Magic Links and Groups | Requires a Google account for each viewer |
 | **Cookie banner needed?** | No (zero tracking cookies) | Yes (Google tracking cookies) |
 | **Website embeds (`<iframe>`)** | Clean, fast, ad-free, edge-cached | Branded player, tracking, related videos |
