@@ -3,7 +3,7 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
-## Unreleased
+## v0.9.1 Public Beta (December 2026)
 
 - **1-click Cloudflare instance recovery &amp; adoption (new computer or Wrangler deploy)**:
   - Open **Instances → Connect existing site** (or run `skali recover`) with only a Cloudflare API token (same pre-filled permissions link) to automatically discover existing Skali Workers on your account, reconstruct Cloudflare deployment metadata (D1, R2, custom domain or `*.workers.dev`, custom `EMAIL_FROM`, and previous Worker version for instant rollback), and create a dedicated device-labeled revocable API key in D1.

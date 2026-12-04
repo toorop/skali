@@ -1,6 +1,6 @@
 // Single source of truth for Skali release links and the demo video embed URL.
 // SKALI_VERSION is kept in sync automatically by scripts/bump-version.sh.
-export const SKALI_VERSION = '0.9.0';
+export const SKALI_VERSION = '0.9.1';
 export const GITHUB_REPO = 'https://github.com/toorop/skali';
 export const RELEASES_PAGE = `${GITHUB_REPO}/releases/latest`;
 
