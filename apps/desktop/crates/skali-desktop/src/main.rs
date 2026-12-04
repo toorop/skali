@@ -36,23 +36,39 @@ use skali_core::import::{
     locate_ytdlp,
 };
 use skali_core::updates::{
-    APP_VERSION, DiagnosticReportInput, LatestReleaseInfo, build_github_bug_report_url,
-    fetch_latest_release, format_diagnostic_report, is_version_newer, sanitize_diagnostics,
+    APP_VERSION, AppUpdateKind, DiagnosticReportInput, LatestReleaseInfo,
+    build_github_bug_report_url, fetch_latest_release, format_diagnostic_report, is_version_newer,
+    sanitize_diagnostics,
 };
 use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
 
 use crate::i18n::strings;
 use crate::worker::{
-    AdoptStreamEvent, DeployStreamEvent, DestroyStreamEvent, FfmpegDownloadEvent,
-    RollbackStreamEvent, WorkerEvent, YtdlpDownloadEvent, adopt_instance_stream, deploy_new_stream,
-    destroy_instance_stream, download_ffmpeg_stream, download_ytdlp_stream,
-    rollback_instance_stream, run_job_stream, update_instance_stream,
+    AdoptStreamEvent, AppUpdateStreamEvent, DeployStreamEvent, DestroyStreamEvent,
+    FfmpegDownloadEvent, RollbackStreamEvent, WorkerEvent, YtdlpDownloadEvent,
+    adopt_instance_stream, deploy_new_stream, destroy_instance_stream, download_app_update_stream,
+    download_ffmpeg_stream, download_ytdlp_stream, rollback_instance_stream, run_job_stream,
+    update_instance_stream,
 };
 
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const NAVBAR_LOGO_SVG: &[u8] = include_bytes!("../assets/skali-mark.svg");
 const UI_SCALE_PRESETS: &[f32] = &[0.9, 1.0, 1.1, 1.25, 1.4];
 const USE_CUSTOM_TITLEBAR: bool = cfg!(target_os = "windows");
+const SUPPORTED_VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "m4v", "avi", "mxf", "mts", "m2ts", "ts", "mpg", "mpeg", "flv",
+    "wmv", "ogv", "3gp", "3g2", "vob", "f4v",
+];
+
+fn is_supported_video_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            SUPPORTED_VIDEO_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
 
 const WIN_MIN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><line x1="1.5" y1="6" x2="10.5" y2="6" stroke="#C7CCD6" stroke-width="1.2" stroke-linecap="round"/></svg>"##;
 const WIN_MAX_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1" fill="none" stroke="#C7CCD6" stroke-width="1.2"/></svg>"##;
@@ -208,6 +224,7 @@ struct App {
     running_job_id: Option<String>,
     running_job_handle: Option<iced::task::Handle>,
     hovering_file: bool,
+    publish_notice: Option<String>,
 
     // Frameless window state (Windows custom titlebar)
     window_maximized: bool,
@@ -218,6 +235,8 @@ struct App {
     instance_web_versions: HashMap<String, String>,
     update_banner_dismissed: bool,
     checking_updates: bool,
+    app_updating: bool,
+    app_update_status: String,
     show_bug_report: bool,
     bug_copied: bool,
 
@@ -321,6 +340,7 @@ enum Message {
     FileDropped(PathBuf),
     PasteFilesShortcut,
     ClipboardFilesRead(Option<String>),
+    DismissPublishNotice,
     SelectActiveInstance(String),
     SelectDefaultPreset(PresetOption),
     StartQueue,
@@ -354,6 +374,8 @@ enum Message {
     CheckUpdates,
     LatestReleaseLoaded(Result<LatestReleaseInfo, String>),
     InstanceHealthLoaded(String, Option<String>),
+    StartAppUpdate,
+    AppUpdateEvent(AppUpdateStreamEvent),
     DismissUpdateBanner,
     ToggleBugReport,
     OpenGithubBugReport,
@@ -485,12 +507,15 @@ impl App {
             running_job_id: None,
             running_job_handle: None,
             hovering_file: false,
+            publish_notice: None,
             window_maximized: false,
             last_titlebar_click: None,
             latest_release: None,
             instance_web_versions: HashMap::new(),
             update_banner_dismissed: false,
             checking_updates: true,
+            app_updating: false,
+            app_update_status: String::new(),
             show_bug_report: false,
             bug_copied: false,
             ffmpeg_bins: None,
@@ -669,8 +694,19 @@ impl App {
             return;
         };
 
+        let mut added = 0usize;
+        let mut rejected = Vec::new();
         for path in paths {
             if !path.is_file() {
+                continue;
+            }
+            if !is_supported_video_file(&path) {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                rejected.push(name);
                 continue;
             }
             if let Ok(job) = PublishQueue::new_job(
@@ -680,9 +716,29 @@ impl App {
                 ImportMetadata::default(),
             ) {
                 self.queue.jobs.push(job);
+                added += 1;
             }
         }
-        let _ = self.queue.save();
+        if added > 0 {
+            let _ = self.queue.save();
+        }
+        if !rejected.is_empty() {
+            let preview = if rejected.len() <= 3 {
+                rejected.join(", ")
+            } else {
+                format!("{} (+{})", rejected[..3].join(", "), rejected.len() - 3)
+            };
+            self.publish_notice = Some(match self.config.language {
+                Language::Fr => format!(
+                    "Format vidéo non pris en charge : {preview} (formats acceptés : MP4, MOV, MKV, WebM, MXF, AVI, MTS…)"
+                ),
+                Language::En => format!(
+                    "Unsupported video format: {preview} (supported formats: MP4, MOV, MKV, WebM, MXF, AVI, MTS…)"
+                ),
+            });
+        } else if added > 0 {
+            self.publish_notice = None;
+        }
     }
 
     fn launch_next_pending_job(&mut self) -> Task<Message> {
@@ -803,10 +859,7 @@ impl App {
                 Task::perform(
                     async {
                         let files = rfd::AsyncFileDialog::new()
-                            .add_filter(
-                                "Video",
-                                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "ts"],
-                            )
+                            .add_filter("Video", SUPPORTED_VIDEO_EXTENSIONS)
                             .pick_files()
                             .await;
                         files
@@ -887,6 +940,10 @@ impl App {
                         });
                     }
                 }
+                Task::none()
+            }
+            Message::DismissPublishNotice => {
+                self.publish_notice = None;
                 Task::none()
             }
             Message::SelectActiveInstance(name) => {
@@ -1310,6 +1367,134 @@ impl App {
                 }
                 Task::none()
             }
+            Message::StartAppUpdate => {
+                if self.app_updating {
+                    return Task::none();
+                }
+                let Some(rel) = self.latest_release.clone() else {
+                    return Task::none();
+                };
+                if rel.app_asset.is_none() {
+                    let _ = open::that(&rel.html_url);
+                    return Task::none();
+                }
+                self.app_updating = true;
+                self.app_update_status = match self.config.language {
+                    Language::Fr => "Démarrage du téléchargement…".to_string(),
+                    Language::En => "Starting download…".to_string(),
+                };
+                Task::run(download_app_update_stream(rel), Message::AppUpdateEvent)
+            }
+            Message::AppUpdateEvent(ev) => match ev {
+                AppUpdateStreamEvent::Progress(p) => {
+                    self.app_update_status = match p.total_bytes {
+                        Some(total) if total > 0 => {
+                            let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
+                            format!("{} — {:.0}%", p.stage, pct)
+                        }
+                        _ => p.stage,
+                    };
+                    Task::none()
+                }
+                AppUpdateStreamEvent::Done(res) => {
+                    self.app_updating = false;
+                    let lang = self.config.language;
+                    match res {
+                        Ok(upd) => {
+                            let verified = if upd.sha256_verified {
+                                match lang {
+                                    Language::Fr => " (SHA-256 vérifié)",
+                                    Language::En => " (SHA-256 verified)",
+                                }
+                            } else {
+                                ""
+                            };
+                            match upd.kind {
+                                AppUpdateKind::WindowsInstaller => {
+                                    match std::process::Command::new(&upd.file_path).spawn() {
+                                        Ok(_) => {
+                                            self.app_update_status = match lang {
+                                                Language::Fr => format!(
+                                                    "Installeur lancé{verified} — fermeture de Skali…"
+                                                ),
+                                                Language::En => format!(
+                                                    "Installer launched{verified} — closing Skali…"
+                                                ),
+                                            };
+                                            return window::oldest().and_then(window::close);
+                                        }
+                                        Err(err) => {
+                                            if let Some(dir) = upd.file_path.parent() {
+                                                let _ = open::that(dir);
+                                            }
+                                            self.app_update_status = format!(
+                                                "Downloaded{verified}, failed to launch installer: {err}"
+                                            );
+                                        }
+                                    }
+                                }
+                                AppUpdateKind::MacosDmg => {
+                                    let _ = open::that(&upd.file_path);
+                                    self.app_update_status = match lang {
+                                        Language::Fr => format!(
+                                            "Mise à jour téléchargée{verified} — DMG ouvert dans le Finder"
+                                        ),
+                                        Language::En => format!(
+                                            "Update downloaded{verified} — DMG opened in Finder"
+                                        ),
+                                    };
+                                }
+                                AppUpdateKind::LinuxAppImage if upd.replaced_in_place => {
+                                    match std::process::Command::new(&upd.file_path).spawn() {
+                                        Ok(_) => {
+                                            self.app_update_status = match lang {
+                                                Language::Fr => format!(
+                                                    "AppImage mise à jour{verified} — redémarrage…"
+                                                ),
+                                                Language::En => format!(
+                                                    "AppImage updated{verified} — restarting…"
+                                                ),
+                                            };
+                                            return window::oldest().and_then(window::close);
+                                        }
+                                        Err(err) => {
+                                            self.app_update_status = format!(
+                                                "AppImage updated{verified}, please relaunch manually: {err}"
+                                            );
+                                        }
+                                    }
+                                }
+                                AppUpdateKind::LinuxAppImage
+                                | AppUpdateKind::LinuxDeb
+                                | AppUpdateKind::LinuxTarball => {
+                                    if let Some(dir) = upd.file_path.parent() {
+                                        let _ = open::that(dir);
+                                    }
+                                    let name = upd
+                                        .file_path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Skali");
+                                    self.app_update_status = match lang {
+                                        Language::Fr => {
+                                            format!(
+                                                "{name} enregistré dans Téléchargements{verified}"
+                                            )
+                                        }
+                                        Language::En => {
+                                            format!("{name} saved to Downloads{verified}")
+                                        }
+                                    };
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            self.app_update_status = format!("Error: {err}");
+                        }
+                    }
+                    Task::none()
+                }
+            },
             Message::DismissUpdateBanner => {
                 self.update_banner_dismissed = true;
                 Task::none()
@@ -2553,12 +2738,38 @@ impl App {
                     );
                 }
                 if app_has_update {
-                    actions = actions.push(
-                        button(text(s.download_release).size(12))
-                            .on_press(Message::OpenUrl(rel.html_url.clone()))
+                    if rel.app_asset.is_some() {
+                        actions = actions.push(
+                            button(
+                                text(if self.app_updating {
+                                    s.update_app_downloading
+                                } else {
+                                    s.update_app_now
+                                })
+                                .size(12),
+                            )
+                            .on_press_maybe((!self.app_updating).then_some(Message::StartAppUpdate))
                             .padding([5, 11])
-                            .style(secondary_btn),
-                    );
+                            .style(if self.app_updating {
+                                secondary_btn
+                            } else {
+                                primary_btn
+                            }),
+                        );
+                        actions = actions.push(
+                            button(text(s.release_notes).size(12))
+                                .on_press(Message::OpenUrl(rel.html_url.clone()))
+                                .padding([5, 10])
+                                .style(secondary_btn),
+                        );
+                    } else {
+                        actions = actions.push(
+                            button(text(s.download_release).size(12))
+                                .on_press(Message::OpenUrl(rel.html_url.clone()))
+                                .padding([5, 11])
+                                .style(secondary_btn),
+                        );
+                    }
                 }
                 actions = actions.push(
                     button(text(s.close).size(12))
@@ -2567,7 +2778,7 @@ impl App {
                         .style(secondary_btn),
                 );
 
-                let upd_bar = container(
+                let mut upd_col = column![
                     row![
                         text(msg_parts.join("  ·  "))
                             .size(14)
@@ -2577,18 +2788,31 @@ impl App {
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
-                )
-                .padding([8, 20])
-                .width(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x22, 0x1B, 0x0B))),
-                    border: Border {
-                        color: Color::from_rgb8(0x52, 0x3D, 0x14),
-                        width: 0.0,
-                        radius: 0.0.into(),
-                    },
-                    ..Default::default()
-                });
+                ]
+                .spacing(4);
+
+                if !self.app_update_status.is_empty() {
+                    let is_err = self.app_update_status.starts_with("Error:");
+                    upd_col =
+                        upd_col.push(text(&self.app_update_status).size(12).color(if is_err {
+                            Color::from_rgb8(0xFC, 0xA5, 0xA5)
+                        } else {
+                            Color::from_rgb8(0xE5, 0xE7, 0xEB)
+                        }));
+                }
+
+                let upd_bar = container(upd_col)
+                    .padding([8, 20])
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x22, 0x1B, 0x0B))),
+                        border: Border {
+                            color: Color::from_rgb8(0x52, 0x3D, 0x14),
+                            width: 0.0,
+                            radius: 0.0.into(),
+                        },
+                        ..Default::default()
+                    });
                 shell = shell.push(upd_bar).push(rule::horizontal(1));
             }
         }
@@ -2910,6 +3134,36 @@ impl App {
         });
 
         content = content.push(drop_zone);
+
+        if let Some(notice) = &self.publish_notice {
+            content = content.push(
+                container(
+                    row![
+                        text(notice)
+                            .size(13)
+                            .color(Color::from_rgb8(0xFD, 0xE6, 0x8A)),
+                        Space::new().width(Length::Fill),
+                        button(text(s.close).size(12))
+                            .on_press(Message::DismissPublishNotice)
+                            .padding([4, 9])
+                            .style(secondary_btn),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([9, 14])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x2A, 0x1F, 0x0B))),
+                    border: Border {
+                        color: Color::from_rgb8(0x6B, 0x4E, 0x16),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            );
+        }
 
         let mut list = column![].spacing(8);
         for job in &self.queue.jobs {
