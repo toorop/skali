@@ -14,6 +14,9 @@ Cloudflare requires a payment method on file to enable R2 Object Storage (to pre
 ### Do I need to buy a domain name?
 No. You can deploy Skali on your free `*.workers.dev` subdomain and open `/admin` in one click from the Skali app. Adding a custom domain (like `video.yourdomain.com`) is optional and unlocks branded URLs plus automatic Cloudflare Email Service for Magic Links.
 
+### What if I lose my computer, reinstall my OS, or want to use a second PC?
+Your videos, metadata, and Worker versions stay safely on your Cloudflare account. On any new machine, open **Skali → Instances → Connect existing site**, paste a Cloudflare API token from the pre-filled link, and click **Find my Skali sites** (or run `skali recover`). Skali automatically rediscovers your Worker, D1 database, R2 bucket, and domain, creates a dedicated revocable API key for that machine, and restores full publishing, 1-click updates, and rollback. You can revoke the old computer's API key anytime in `/admin`.
+
 ## Languages
 
 ### Which languages are supported?

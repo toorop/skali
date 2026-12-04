@@ -26,13 +26,20 @@ In under a minute, the Skali app handles the entire infrastructure:
 
 1. Downloads the latest official `skali-web-vX.Y.Z.zip` release from GitHub and verifies its **SHA-256** checksum.
 2. Creates your **D1** SQLite database and applies all schema migrations.
-3. Creates your private **R2** bucket and scoped R2 S3 credentials for direct parallel uploads.
+3. Creates your private **R2** bucket (uploads go through the Worker's R2 binding, with chunked multipart uploads for large files — no separate R2 S3 keys required).
 4. Generates a cryptographically strong `PLAYBACK_HMAC_SECRET` for stateless HLS streaming.
 5. Creates your **admin account** and an **API key** (`skl_...`) directly in D1, linking your Skali app automatically with zero copy-pasting.
 6. Uploads the Static Assets and Worker script, attaches your custom domain with TLS (or your `*.workers.dev` route), and binds Cloudflare Email Sending automatically when using a custom domain.
 
 ## Open your admin dashboard in 1 click
 
-As soon as deployment completes, click **Open admin (signed in)** on your instance card. Skali opens `/admin` already authenticated via a one-time signed login token, even on `*.workers.dev` without email sending configured.
+As soon as deployment completes, click **Open admin** on your instance card. Skali opens `/admin` already authenticated via a one-time signed login token, even on `*.workers.dev` without email sending configured.
+
+## Connect an existing site (new computer or Wrangler deploy)
+
+Need to manage your Skali site from a second computer, after reinstalling your OS, or after deploying manually with Wrangler? Open the **Instances** tab and click **Connect existing site**:
+
+- **Recover via Cloudflare (recommended — full management)**: click the same pre-filled Cloudflare API Token link, paste your token, and click **Find my Skali sites**. Skali scans your Cloudflare account, detects your Skali Worker(s), D1 database, R2 bucket, custom domain (or `*.workers.dev` address), and deployment history, then creates a dedicated revocable API key for this machine in D1. You immediately recover publishing, 1-click updates, rollback, and teardown with zero IDs to copy.
+- **Manual connection (URL + API key — publishing only)**: expand **Manual connection** to enter your site URL and an API key (`skl_...`) created in `/admin`. This lets you publish videos and open `/admin` without granting Cloudflare API access. If you later want 1-click updates and rollback on that machine, click **Link Cloudflare** directly on the instance card.
 
 Next step: [Publish your first video](/docs/publish/).

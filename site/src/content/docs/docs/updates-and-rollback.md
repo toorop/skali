@@ -27,6 +27,26 @@ If you ever want to revert after an update:
 1. Click **Rollback (vX.Y.Z)** on your instance card in Skali (or run `skali rollback`).
 2. Skali calls the Cloudflare Workers Deployments API to immediately reactivate the previous deployment version.
 
+## Moving to a new computer (or adopting a Wrangler site)
+
+All your videos, database records, and deployment history live on your own Cloudflare account—nothing critical is tied to one machine.
+
+If you reinstall your OS, switch computers, or originally deployed Skali manually with Wrangler:
+
+1. Open **Skali → Instances → Connect existing site**.
+2. Click the pre-filled Cloudflare API Token link (same minimum permissions as initial deployment), paste the token, and click **Find my Skali sites**.
+3. Click **Recover &amp; manage** next to your site. Skali reconstructs the Cloudflare deployment metadata (Worker, D1, R2, custom domain, `EMAIL_FROM`, and previous Worker version for rollback) and issues a dedicated revocable API key named `Skali App (<computer>)` in D1.
+
+If an instance was previously added manually with URL + API key, click **Link Cloudflare** right on its card: Skali upgrades it to full management while keeping its existing valid API key (no duplicate key created).
+
+From the CLI, run:
+
+```bash
+skali recover --cf-token <YOUR_CLOUDFLARE_TOKEN>
+```
+
+*(Pass `--list-only` to inspect discovered Skali Workers without modifying local config or D1.)*
+
 ## Complete Cloudflare teardown
 
 Want to decommission a test or old instance cleanly without hunting through Cloudflare menus?

@@ -19,9 +19,10 @@ skali instance add my-site https://video.example.com --api-key skl_...
 # Encode locally and publish a video
 skali publish ./holiday-4k.mp4 --preset auto
 
-# Check for updates, deploy, update, or roll back via Cloudflare API
+# Check for updates, deploy, recover on a new machine, update, or roll back via Cloudflare API
 skali check-updates
 skali deploy
+skali recover
 skali update
 skali rollback
 ```
