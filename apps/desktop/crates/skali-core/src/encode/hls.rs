@@ -23,13 +23,15 @@ pub struct EncodeOutput {
     pub master_playlist: PathBuf,
     pub auto_thumbnails: Vec<String>,
     pub has_sprite: bool,
+    pub has_download: bool,
     pub total_size_bytes: u64,
 }
 
 /// Runs the full local encoding pipeline:
 /// 1. Multi-rendition HLS fMP4 (CMAF) transcoding (auto-falling back to CPU if HW fails)
-/// 2. 5 automatic WebP thumbnails
-/// 3. Timeline hover preview sprite sheet (WebP + WebVTT)
+/// 2. Lossless faststart MP4 remux (`download/video.mp4`) of the highest rendition (zero re-encoding)
+/// 3. 5 automatic WebP thumbnails
+/// 4. Timeline hover preview sprite sheet (WebP + WebVTT)
 pub async fn encode_video_package<F>(
     bins: &FfmpegBins,
     input: &Path,
@@ -42,10 +44,12 @@ where
     F: FnMut(EncodeProgress),
 {
     let hls_dir = output_dir.join("hls");
+    let download_dir = output_dir.join("download");
     let thumbs_dir = output_dir.join("thumbs");
     let sprite_dir = output_dir.join("sprite");
 
     fs::create_dir_all(&hls_dir)?;
+    fs::create_dir_all(&download_dir)?;
     fs::create_dir_all(&thumbs_dir)?;
     fs::create_dir_all(&sprite_dir)?;
 
@@ -81,6 +85,33 @@ where
     }
 
     on_progress(EncodeProgress {
+        percent: 88.0,
+        speed: None,
+        stage: "Preparing MP4 download".to_string(),
+    });
+    let best_idx = plan
+        .renditions
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, r)| (u64::from(r.width) * u64::from(r.height), r.maxrate_kbps))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    let download_mp4_path = fs::canonicalize(&download_dir)
+        .unwrap_or_else(|_| download_dir.clone())
+        .join("video.mp4");
+    let remux_res = remux_hls_variant_to_mp4(
+        bins,
+        &hls_dir.join(format!("v{best_idx}")),
+        &download_mp4_path,
+    )
+    .await;
+    let has_download = remux_res.is_ok();
+    if let Err(err) = remux_res {
+        tracing::warn!("MP4 download remux skipped due to error: {err}");
+        let _ = fs::remove_file(&download_mp4_path);
+    }
+
+    on_progress(EncodeProgress {
         percent: 92.0,
         speed: None,
         stage: "Extracting thumbnails".to_string(),
@@ -111,6 +142,7 @@ where
         master_playlist: hls_dir.join("master.m3u8"),
         auto_thumbnails,
         has_sprite,
+        has_download,
         total_size_bytes,
     })
 }
@@ -346,6 +378,47 @@ where
 
     // Ensure init.mp4 files sit inside each variant directory cleanly if FFmpeg placed them at root
     // (FFmpeg places hls_fmp4_init_filename relative to playlist dir in modern versions)
+    Ok(())
+}
+
+/// Losslessly remuxes an encoded HLS fMP4 variant (`playlist.m3u8`) into a standard
+/// non-fragmented, faststart MP4 (`-c copy -movflags +faststart`).
+/// Produces a universally compatible file for QuickTime, Windows, DaVinci Resolve, and Premiere Pro
+/// without re-encoding.
+async fn remux_hls_variant_to_mp4(
+    bins: &FfmpegBins,
+    variant_dir: &Path,
+    output_mp4: &Path,
+) -> Result<()> {
+    let output = Command::new(&bins.ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "playlist.m3u8",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(output_mp4)
+        .current_dir(variant_dir)
+        .kill_on_drop(true)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .context("Failed spawning ffmpeg for MP4 download remux")?;
+
+    if !output.status.success() {
+        anyhow::bail!(
+            "ffmpeg MP4 remux failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     Ok(())
 }
 

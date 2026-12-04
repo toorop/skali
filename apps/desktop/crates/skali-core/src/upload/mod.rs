@@ -6,8 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+const MULTIPART_THRESHOLD_BYTES: u64 = 20 * 1024 * 1024; // 20 MiB -> switch to R2 multipart upload
+const MULTIPART_PART_SIZE_BYTES: usize = 8 * 1024 * 1024; // 8 MiB per part (>= 5 MiB R2 min, << 100 MiB Worker cap)
 
 use crate::config::{AppConfig, InstanceConfig};
 use crate::encode::{
@@ -87,6 +91,10 @@ pub struct PublishJob {
     pub preferred_thumbnail: Option<String>,
     pub has_sprite: bool,
     pub total_size_bytes: u64,
+    #[serde(default)]
+    pub supports_download: bool,
+    #[serde(default)]
+    pub supports_multipart: bool,
     pub admin_edit_url: Option<String>,
     pub last_error: Option<String>,
 }
@@ -177,6 +185,8 @@ impl PublishQueue {
             preferred_thumbnail: None,
             has_sprite: false,
             total_size_bytes: 0,
+            supports_download: false,
+            supports_multipart: false,
             admin_edit_url: None,
             last_error: None,
         })
@@ -212,6 +222,8 @@ impl PublishQueue {
             preferred_thumbnail: None,
             has_sprite: false,
             total_size_bytes: 0,
+            supports_download: false,
+            supports_multipart: false,
             admin_edit_url: None,
             last_error: None,
         })
@@ -276,6 +288,45 @@ struct InitUploadRequest {
 #[serde(rename_all = "camelCase")]
 struct InitUploadResponse {
     video_id: String,
+    #[serde(default)]
+    supports_download: bool,
+    #[serde(default)]
+    supports_multipart: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultipartCreateRequest {
+    path: String,
+    content_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MultipartCreateResponse {
+    upload_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MultipartPart {
+    part_number: u32,
+    etag: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultipartCompleteRequest {
+    path: String,
+    upload_id: String,
+    parts: Vec<MultipartPart>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultipartAbortRequest {
+    path: String,
+    upload_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -501,6 +552,217 @@ impl SkaliClient {
             }
         }
     }
+
+    async fn create_multipart(
+        &self,
+        video_id: &str,
+        rel_path: &str,
+        content_type: &str,
+    ) -> Result<String> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/api/uploads/{video_id}/multipart/create",
+                self.base_url
+            ))
+            .bearer_auth(&self.api_key)
+            .json(&MultipartCreateRequest {
+                path: rel_path.to_string(),
+                content_type: content_type.to_string(),
+            })
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Multipart create failed ({status}): {body}");
+        }
+        let env: ApiEnvelope<MultipartCreateResponse> = resp.json().await?;
+        Ok(env.data.upload_id)
+    }
+
+    async fn upload_multipart_part_with_retry(
+        &self,
+        video_id: &str,
+        rel_path: &str,
+        upload_id: &str,
+        part_number: u32,
+        chunk: Vec<u8>,
+    ) -> Result<MultipartPart> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let res = self
+                .http
+                .put(format!(
+                    "{}/api/uploads/{video_id}/multipart/part",
+                    self.base_url
+                ))
+                .bearer_auth(&self.api_key)
+                .query(&[
+                    ("path", rel_path),
+                    ("uploadId", upload_id),
+                    ("partNumber", &part_number.to_string()),
+                ])
+                .header("Content-Type", "application/octet-stream")
+                .timeout(Duration::from_secs(300))
+                .body(chunk.clone())
+                .send()
+                .await;
+
+            match res {
+                Ok(resp) if resp.status().is_success() => {
+                    let env: ApiEnvelope<MultipartPart> = resp.json().await?;
+                    return Ok(env.data);
+                }
+                Ok(resp) if attempt >= 4 || resp.status().is_client_error() => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Multipart part {part_number} failed ({status}): {body}");
+                }
+                Err(err) if attempt >= 4 => return Err(err.into()),
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(500 * (1 << (attempt - 1)))).await;
+                }
+            }
+        }
+    }
+
+    async fn complete_multipart(
+        &self,
+        video_id: &str,
+        rel_path: &str,
+        upload_id: &str,
+        parts: Vec<MultipartPart>,
+    ) -> Result<()> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/api/uploads/{video_id}/multipart/complete",
+                self.base_url
+            ))
+            .bearer_auth(&self.api_key)
+            .json(&MultipartCompleteRequest {
+                path: rel_path.to_string(),
+                upload_id: upload_id.to_string(),
+                parts,
+            })
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Multipart complete failed ({status}): {body}");
+        }
+        Ok(())
+    }
+
+    async fn abort_multipart(&self, video_id: &str, rel_path: &str, upload_id: &str) {
+        let _ = self
+            .http
+            .post(format!(
+                "{}/api/uploads/{video_id}/multipart/abort",
+                self.base_url
+            ))
+            .bearer_auth(&self.api_key)
+            .json(&MultipartAbortRequest {
+                path: rel_path.to_string(),
+                upload_id: upload_id.to_string(),
+            })
+            .send()
+            .await;
+    }
+
+    async fn upload_file_multipart<P>(
+        &self,
+        video_id: &str,
+        rel_path: &str,
+        file_path: &Path,
+        mut on_part_bytes: P,
+    ) -> Result<()>
+    where
+        P: FnMut(u64),
+    {
+        let content_type = guess_content_type(rel_path);
+        let upload_id = self
+            .create_multipart(video_id, rel_path, content_type)
+            .await?;
+
+        let upload_res: Result<Vec<MultipartPart>> = async {
+            let mut file = tokio::fs::File::open(file_path)
+                .await
+                .with_context(|| format!("Failed opening {}", file_path.display()))?;
+            let mut parts = Vec::new();
+            let mut part_number: u32 = 1;
+
+            loop {
+                let mut chunk = Vec::with_capacity(MULTIPART_PART_SIZE_BYTES);
+                let mut reader = (&mut file).take(MULTIPART_PART_SIZE_BYTES as u64);
+                let n = reader.read_to_end(&mut chunk).await?;
+                if n == 0 {
+                    break;
+                }
+                let part = self
+                    .upload_multipart_part_with_retry(
+                        video_id,
+                        rel_path,
+                        &upload_id,
+                        part_number,
+                        chunk,
+                    )
+                    .await?;
+                parts.push(part);
+                on_part_bytes(n as u64);
+                part_number += 1;
+            }
+
+            if parts.is_empty() {
+                anyhow::bail!("Cannot multipart-upload empty file {}", file_path.display());
+            }
+            Ok(parts)
+        }
+        .await;
+
+        match upload_res {
+            Ok(parts) => {
+                if let Err(err) = self
+                    .complete_multipart(video_id, rel_path, &upload_id, parts)
+                    .await
+                {
+                    self.abort_multipart(video_id, rel_path, &upload_id).await;
+                    return Err(err);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.abort_multipart(video_id, rel_path, &upload_id).await;
+                Err(err)
+            }
+        }
+    }
+}
+
+fn guess_content_type(rel_path: &str) -> &'static str {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".mp4") {
+        "video/mp4"
+    } else if lower.ends_with(".m4s") {
+        "video/iso.segment"
+    } else if lower.ends_with(".m3u8") {
+        "application/vnd.apple.mpegurl"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".vtt") {
+        "text/vtt; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
 }
 
 /// Executes (or resumes) a single `PublishJob`: optional YouTube download -> probe
@@ -680,12 +942,26 @@ where
             };
             let init_res = client.init_upload(&init_req).await?;
             job.remote_video_id = Some(init_res.video_id.clone());
+            job.supports_download = init_res.supports_download;
+            job.supports_multipart = init_res.supports_multipart;
             init_res.video_id
         }
     };
 
     // Step 3: Collect all generated files & skip already uploaded ones (resumable!)
-    let all_files = list_package_files(&job.work_dir)?;
+    let mut all_files = list_package_files(&job.work_dir)?;
+    if !job.supports_download {
+        let skipped = all_files
+            .iter()
+            .filter(|(rel, _, _)| rel.starts_with("download/"))
+            .count();
+        if skipped > 0 {
+            tracing::info!(
+                "Server does not support download/video.mp4 yet; skipping MP4 download upload"
+            );
+            all_files.retain(|(rel, _, _)| !rel.starts_with("download/"));
+        }
+    }
     let total_files = all_files.len();
     let total_bytes: u64 = all_files.iter().map(|(_, _, sz)| *sz).sum();
 
@@ -700,12 +976,16 @@ where
         .filter(|(rel, _, _)| !job.uploaded_files.contains(rel))
         .collect();
 
+    let (large_pending, small_pending): (Vec<_>, Vec<_>) = pending
+        .into_iter()
+        .partition(|(_, _, sz)| job.supports_multipart && *sz > MULTIPART_THRESHOLD_BYTES);
+
     let uploaded_count = Arc::new(Mutex::new(job.uploaded_files.len()));
     let uploaded_bytes = Arc::new(Mutex::new(already_bytes));
     let completed_paths = Arc::new(Mutex::new(Vec::<String>::new()));
 
-    // Process in presign batches of 50 files
-    for chunk in pending.chunks(50) {
+    // Process small files in presign batches of 50
+    for chunk in small_pending.chunks(50) {
         let req_files: Vec<PresignFileReq> = chunk
             .iter()
             .map(|(rel, _, sz)| PresignFileReq {
@@ -756,6 +1036,38 @@ where
                 });
             }
         }
+    }
+
+    // Upload large files (e.g., standard MP4 > 20 MiB) via chunked R2 multipart upload
+    for (rel, abs_path, _sz) in large_pending {
+        let mut current_uploaded_bytes = *uploaded_bytes.lock().await;
+        let current_uploaded_files = *uploaded_count.lock().await;
+        client
+            .upload_file_multipart(&video_id, &rel, &abs_path, |delta| {
+                current_uploaded_bytes += delta;
+                on_event(PublishEvent::UploadProgress {
+                    job_id: job_id.clone(),
+                    uploaded_files: current_uploaded_files,
+                    total_files,
+                    uploaded_bytes: current_uploaded_bytes,
+                    total_bytes,
+                });
+            })
+            .await?;
+
+        let mut uc = uploaded_count.lock().await;
+        let mut ub = uploaded_bytes.lock().await;
+        *uc += 1;
+        *ub = current_uploaded_bytes;
+        completed_paths.lock().await.push(rel.clone());
+        job.uploaded_files.insert(rel);
+        on_event(PublishEvent::UploadProgress {
+            job_id: job_id.clone(),
+            uploaded_files: *uc,
+            total_files,
+            uploaded_bytes: *ub,
+            total_bytes,
+        });
     }
 
     // Step 4: Finalize upload
@@ -828,8 +1140,8 @@ fn merge_import_metadata(target: &mut ImportMetadata, extracted: ImportMetadata)
 
 fn list_package_files(work_dir: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
     let mut files = Vec::new();
-    // Only collect the 3 uploadable package subdirs (excludes `_source/` staging files)
-    for subdir in ["hls", "thumbs", "sprite"] {
+    // Collect the 4 uploadable package subdirs (excludes `_source/` staging files)
+    for subdir in ["hls", "download", "thumbs", "sprite"] {
         let dir = work_dir.join(subdir);
         if !dir.exists() {
             continue;
@@ -879,6 +1191,8 @@ mod tests {
             preferred_thumbnail: Some("thumbs/cover.webp".into()),
             has_sprite: true,
             total_size_bytes: 4096,
+            supports_download: true,
+            supports_multipart: true,
             admin_edit_url: None,
             last_error: None,
         });

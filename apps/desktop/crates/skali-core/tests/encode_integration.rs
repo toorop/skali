@@ -72,6 +72,16 @@ async fn encodes_synthetic_video_to_hls_fmp4_thumbs_and_sprite() {
     assert!(out_dir.join("hls/v0/init.mp4").exists());
     assert!(out_dir.join("hls/v0/seg_00000.m4s").exists());
 
+    // Lossless faststart MP4 download artifact generated without re-encoding
+    assert!(enc.has_download);
+    let download_mp4 = out_dir.join("download/video.mp4");
+    assert!(download_mp4.exists());
+    let dl_probe = probe_media(&bins, &download_mp4).unwrap();
+    assert_eq!(dl_probe.width, 1280);
+    assert_eq!(dl_probe.height, 720);
+    assert!(dl_probe.has_audio);
+    assert!(dl_probe.duration_sec >= 6.5);
+
     assert_eq!(enc.auto_thumbnails.len(), 5);
     assert!(out_dir.join("thumbs/auto_2.webp").exists());
 
