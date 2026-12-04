@@ -10,9 +10,21 @@ import {
   canPlayVideo,
   canViewVideoMetadata,
   getAccessibleVideoIds,
+  isDownloadAllowedForActor,
   resolveShareLink,
 } from '../services/access';
-import { buildMediaUrl, issueMediaToken } from '../services/playback';
+import {
+  resolveLegacyHlsDownloadPlan,
+  sanitizeDownloadFilename,
+  STANDARD_DOWNLOAD_REL_PATH,
+} from '../services/download';
+import {
+  buildDownloadUrl,
+  buildMediaUrl,
+  issueDownloadToken,
+  issueMediaToken,
+} from '../services/playback';
+import { buildR2Key } from '../services/r2-sign';
 
 export const videoRoutes = new Hono<AppBindings>();
 
@@ -48,6 +60,7 @@ export async function formatVideoSummary(
     publishedAt: video.publishedAt,
     allowComments: video.allowComments,
     allowEmbed: video.allowEmbed,
+    allowDownload: video.allowDownload,
     viewsCount: video.viewsCount,
     thumbnailUrl,
     tags: videoTagNames,
@@ -346,10 +359,52 @@ videoRoutes.post('/:id/playback', async (c) => {
     ? buildMediaUrl(video.id, issued.token, 'sprite/sprite.vtt')
     : null;
 
+  let downloadUrl: string | null = null;
+  let downloadSizeBytes: number | null = null;
+
+  if (isDownloadAllowedForActor(user, video) && c.env.PLAYBACK_HMAC_SECRET) {
+    let resolvedSize: number | null =
+      video.downloadSizeBytes && video.downloadSizeBytes > 0 ? video.downloadSizeBytes : null;
+
+    if (resolvedSize === null) {
+      const standardKey = video.downloadKey || buildR2Key(video.id, STANDARD_DOWNLOAD_REL_PATH);
+      const standardHead = await c.env.MEDIA_BUCKET.head(standardKey);
+      if (standardHead) {
+        resolvedSize = standardHead.size;
+      } else {
+        const masterRel = video.hlsMasterKey
+          ? video.hlsMasterKey.replace(/^videos\/[^/]+\//, '')
+          : 'hls/master.m3u8';
+        const legacyPlan = await resolveLegacyHlsDownloadPlan(
+          c.env.MEDIA_BUCKET,
+          video.id,
+          masterRel,
+        );
+        if (legacyPlan && legacyPlan.totalSizeBytes > 0) {
+          resolvedSize = legacyPlan.totalSizeBytes;
+        }
+      }
+    }
+
+    if (resolvedSize !== null) {
+      const filename = sanitizeDownloadFilename(video.title);
+      const dlToken = await issueDownloadToken(
+        c.env.PLAYBACK_HMAC_SECRET,
+        video.id,
+        video.mediaVersion,
+        filename,
+      );
+      downloadUrl = buildDownloadUrl(video.id, dlToken.token, filename);
+      downloadSizeBytes = resolvedSize;
+    }
+  }
+
   return c.json({
     data: {
       masterUrl,
       spriteVttUrl,
+      downloadUrl,
+      downloadSizeBytes,
       expiresAt: issued.expiresAt,
       mode: issued.mode,
     },

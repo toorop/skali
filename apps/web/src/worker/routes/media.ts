@@ -1,6 +1,12 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import type { AppBindings } from '../env';
-import { verifyMediaToken } from '../services/playback';
+import {
+  buildContentDisposition,
+  createConcatenatedR2Stream,
+  resolveLegacyHlsDownloadPlan,
+  STANDARD_DOWNLOAD_REL_PATH,
+} from '../services/download';
+import { verifyDownloadToken, verifyMediaToken } from '../services/playback';
 import {
   buildR2Key,
   guessMediaContentType,
@@ -8,6 +14,116 @@ import {
 } from '../services/r2-sign';
 
 export const mediaRoutes = new Hono<AppBindings>();
+
+/**
+ * Stateless HMAC-signed video download route (0 D1 queries, 0 cookies).
+ * Tier 1: serves the lossless faststart MP4 (`download/video.mp4`) in 1 R2 subrequest with full HTTP Range support.
+ * Tier 2 (legacy fallback): concatenates the highest HLS variant (`init.mp4` + ordered `.m4s`) on the fly.
+ */
+async function handleVideoDownload(c: Context<AppBindings>): Promise<Response> {
+  const videoId = c.req.param('videoId') ?? '';
+  const token = c.req.param('token') ?? '';
+  const rawFilename = c.req.param('filename') ?? '';
+
+  let filename: string;
+  try {
+    filename = decodeURIComponent(rawFilename);
+  } catch {
+    return c.text('Invalid download filename', 400);
+  }
+  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('\0')) {
+    return c.text('Invalid download filename', 400);
+  }
+
+  const secret = c.env.PLAYBACK_HMAC_SECRET;
+  if (!secret) {
+    return c.text('Media signing secret not configured', 500);
+  }
+
+  const verified = await verifyDownloadToken(secret, videoId, token, filename);
+  if (!verified) {
+    return c.text('Unauthorized or expired download token', 403);
+  }
+
+  const isHead = c.req.method === 'HEAD';
+  const disposition = buildContentDisposition(filename);
+  const standardKey = buildR2Key(videoId, STANDARD_DOWNLOAD_REL_PATH);
+
+  // Tier 1: single standard faststart MP4 object (1 R2 subrequest, full Range resume)
+  if (isHead) {
+    const standardHead = await c.env.MEDIA_BUCKET.head(standardKey);
+    if (standardHead) {
+      const headers = new Headers();
+      headers.set('Content-Type', 'video/mp4');
+      headers.set('Content-Disposition', disposition);
+      headers.set('Content-Length', String(standardHead.size));
+      headers.set('Accept-Ranges', 'bytes');
+      headers.set('Cache-Control', 'private, no-store');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      if (standardHead.httpEtag) {
+        headers.set('ETag', standardHead.httpEtag);
+      }
+      return new Response(null, { status: 200, headers });
+    }
+  } else {
+    const rangeOption = parseByteRange(c.req.header('range'));
+    const standardObj = await c.env.MEDIA_BUCKET.get(
+      standardKey,
+      rangeOption ? { range: rangeOption } : undefined,
+    );
+    if (standardObj && 'body' in standardObj) {
+      const headers = new Headers();
+      headers.set('Content-Type', 'video/mp4');
+      headers.set('Content-Disposition', disposition);
+      headers.set('Accept-Ranges', 'bytes');
+      headers.set('Cache-Control', 'private, no-store');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      if (standardObj.httpEtag) {
+        headers.set('ETag', standardObj.httpEtag);
+      }
+
+      let status = 200;
+      if (rangeOption && standardObj.range && 'offset' in standardObj.range) {
+        const start = standardObj.range.offset ?? 0;
+        const length =
+          'length' in standardObj.range && standardObj.range.length !== undefined
+            ? standardObj.range.length
+            : Math.max(0, standardObj.size - start);
+        const end = start + length - 1;
+        headers.set('Content-Range', `bytes ${start}-${end}/${standardObj.size}`);
+        headers.set('Content-Length', String(length));
+        status = 206;
+      } else {
+        headers.set('Content-Length', String(standardObj.size));
+      }
+
+      return new Response(standardObj.body, { status, headers });
+    }
+  }
+
+  // Tier 2: fallback for pre-existing HLS-only videos (concatenated fMP4 stream in playlist order)
+  const legacyPlan = await resolveLegacyHlsDownloadPlan(c.env.MEDIA_BUCKET, videoId);
+  if (!legacyPlan) {
+    return c.text('Download not available', 404);
+  }
+
+  const headers = new Headers();
+  headers.set('Content-Type', 'video/mp4');
+  headers.set('Content-Disposition', disposition);
+  headers.set('Content-Length', String(legacyPlan.totalSizeBytes));
+  headers.set('Accept-Ranges', 'none');
+  headers.set('Cache-Control', 'private, no-store');
+  headers.set('X-Content-Type-Options', 'nosniff');
+
+  if (isHead) {
+    return new Response(null, { status: 200, headers });
+  }
+
+  const stream = createConcatenatedR2Stream(c.env.MEDIA_BUCKET, legacyPlan.orderedR2Keys);
+  return new Response(stream, { status: 200, headers });
+}
+
+mediaRoutes.on(['GET', 'HEAD'], '/:videoId/:token/download/:filename', handleVideoDownload);
 
 /**
  * Serves HLS playlists, fMP4 segments, thumbnails and sprite sheets from the private R2 bucket.
@@ -32,6 +148,11 @@ mediaRoutes.get('/:videoId/:token/*', async (c) => {
   const safePath = sanitizeRelativeMediaPath(relPath);
   if (!safePath) {
     return c.text('Invalid media path', 400);
+  }
+
+  // Standard MP4 downloads must go through the dedicated download-scoped token endpoint
+  if (safePath.startsWith('download/')) {
+    return c.text('Download requires a download token', 403);
   }
 
   const secret = c.env.PLAYBACK_HMAC_SECRET;

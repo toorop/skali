@@ -109,6 +109,7 @@ const patchVideoSchema = z.object({
   selectedThumbnailKey: z.string().max(240).nullable().optional(),
   allowComments: z.boolean().optional(),
   allowEmbed: z.boolean().optional(),
+  allowDownload: z.boolean().optional(),
   tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
   chapters: z
     .array(
@@ -167,6 +168,7 @@ adminRoutes.patch('/videos/:id', zValidator('json', patchVideoSchema), async (c)
           : existing.selectedThumbnailKey,
       allowComments: input.allowComments ?? existing.allowComments,
       allowEmbed: input.allowEmbed ?? existing.allowEmbed,
+      allowDownload: input.allowDownload ?? existing.allowDownload,
       publishedAt: becomingPublished ? now : existing.publishedAt,
       mediaVersion: leavingPublic ? existing.mediaVersion + 1 : existing.mediaVersion,
       updatedAt: now,
