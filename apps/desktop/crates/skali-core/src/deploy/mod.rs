@@ -2700,4 +2700,141 @@ mod tests {
         assert_eq!(res.jwt, "cfwau_tok");
         assert!(res.buckets.is_empty());
     }
+
+    #[test]
+    fn parses_skali_worker_settings_bindings_and_ignores_unrelated_workers() {
+        let skali_settings = json!({
+            "bindings": [
+                { "type": "d1", "name": "DB", "id": "84965cc2-212d-4e2c-bece-75b724d4492a" },
+                { "type": "r2_bucket", "name": "MEDIA_BUCKET", "bucket_name": "skali-media" },
+                { "type": "send_email", "name": "EMAIL" },
+                { "type": "plain_text", "name": "APP_URL", "text": "https://video.example.com" },
+                { "type": "plain_text", "name": "SITE_NAME", "text": "Studio Demo" },
+                { "type": "plain_text", "name": "ADMIN_EMAIL", "text": "admin@example.com" },
+                { "type": "plain_text", "name": "EMAIL_FROM", "text": "video@example.com" }
+            ]
+        });
+        let parsed = parse_skali_worker_settings(&skali_settings).unwrap();
+        assert_eq!(parsed.d1_database_id, "84965cc2-212d-4e2c-bece-75b724d4492a");
+        assert_eq!(parsed.r2_bucket_name, "skali-media");
+        assert!(parsed.enable_email_binding);
+        assert_eq!(parsed.app_url.as_deref(), Some("https://video.example.com"));
+        assert_eq!(parsed.site_name.as_deref(), Some("Studio Demo"));
+        assert_eq!(parsed.admin_email.as_deref(), Some("admin@example.com"));
+        assert_eq!(parsed.email_from.as_deref(), Some("video@example.com"));
+
+        // Also supports Cloudflare payloads using `database_id` instead of `id`
+        let alt_d1 = json!({
+            "bindings": [
+                { "type": "d1", "name": "DB", "database_id": "11111111-2222-3333-4444-555555555555" },
+                { "type": "r2_bucket", "name": "MEDIA_BUCKET", "bucket_name": "bkt-2" }
+            ]
+        });
+        let parsed_alt = parse_skali_worker_settings(&alt_d1).unwrap();
+        assert_eq!(
+            parsed_alt.d1_database_id,
+            "11111111-2222-3333-4444-555555555555"
+        );
+        assert!(!parsed_alt.enable_email_binding);
+
+        // Non-Skali static site Worker (e.g. skali-site) must be ignored
+        let static_site = json!({
+            "bindings": [
+                { "type": "assets", "name": "ASSETS" }
+            ]
+        });
+        assert!(parse_skali_worker_settings(&static_site).is_none());
+    }
+
+    #[test]
+    fn reconstructs_metadata_for_custom_domain_wrangler_and_workers_dev() {
+        let d1_names = HashMap::from([(
+            "db-uuid-1".to_string(),
+            "skali-db".to_string(),
+        )]);
+        let parsed = ParsedSkaliBindings {
+            d1_database_id: "db-uuid-1".into(),
+            r2_bucket_name: "skali-media".into(),
+            enable_email_binding: true,
+            app_url: Some("https://video.example.com".into()),
+            site_name: Some("Cinema".into()),
+            admin_email: Some("me@example.com".into()),
+            email_from: Some("custom@example.com".into()),
+        };
+        let versions = vec![
+            "ver-3".to_string(),
+            "ver-3".to_string(),
+            "ver-2".to_string(),
+            "ver-1".to_string(),
+        ];
+
+        // 1. Custom Domain attached via Cloudflare Workers Domains
+        let domains = vec![CfWorkerDomain {
+            hostname: "video.example.com".into(),
+            service: "skali".into(),
+            zone_id: Some("zone-1".into()),
+        }];
+        let custom = reconstruct_discovered_instance(
+            "acc-1",
+            "My Account",
+            "skali",
+            &parsed,
+            &domains,
+            Some("myaccount"),
+            &d1_names,
+            &versions,
+        )
+        .unwrap();
+        assert_eq!(custom.base_url, "https://video.example.com");
+        assert_eq!(custom.custom_domain.as_deref(), Some("video.example.com"));
+        assert_eq!(custom.d1_database_name, "skali-db");
+        assert_eq!(custom.email_from.as_deref(), Some("custom@example.com"));
+        assert_eq!(custom.current_cf_version_id.as_deref(), Some("ver-3"));
+        assert_eq!(custom.previous_cf_version_id.as_deref(), Some("ver-2"));
+
+        // 2. Manual Wrangler deploy using Worker Route (no Workers Domain entry, APP_URL set)
+        let wrangler = reconstruct_discovered_instance(
+            "acc-1",
+            "My Account",
+            "skali",
+            &parsed,
+            &[],
+            Some("myaccount"),
+            &d1_names,
+            &versions,
+        )
+        .unwrap();
+        assert_eq!(wrangler.base_url, "https://video.example.com");
+        assert_eq!(wrangler.custom_domain.as_deref(), Some("video.example.com"));
+
+        // 3. Free *.workers.dev fallback when APP_URL is localhost or missing
+        let workers_dev_bindings = ParsedSkaliBindings {
+            app_url: Some("http://localhost:5173".into()),
+            ..parsed
+        };
+        let dev = reconstruct_discovered_instance(
+            "acc-1",
+            "My Account",
+            "skali-demo",
+            &workers_dev_bindings,
+            &[],
+            Some("myaccount"),
+            &HashMap::new(),
+            &["ver-1".to_string()],
+        )
+        .unwrap();
+        assert_eq!(dev.base_url, "https://skali-demo.myaccount.workers.dev");
+        assert!(dev.custom_domain.is_none());
+        assert_eq!(dev.d1_database_name, "skali-demo-db");
+        assert_eq!(dev.current_cf_version_id.as_deref(), Some("ver-1"));
+        assert!(dev.previous_cf_version_id.is_none());
+    }
+
+    #[test]
+    fn normalizes_instance_urls_consistently() {
+        assert_eq!(
+            normalize_instance_url("  https://Video.Example.COM/// "),
+            "https://video.example.com"
+        );
+    }
 }
