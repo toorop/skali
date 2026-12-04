@@ -10,6 +10,23 @@ export function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatFileSize(bytes: number | null | undefined, locale: 'fr' | 'en'): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  const units = locale === 'fr' ? ['o', 'Ko', 'Mo', 'Go', 'To'] : ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx++;
+  }
+  const decimals = unitIdx <= 1 ? 0 : value >= 100 ? 0 : 1;
+  const formatted = new Intl.NumberFormat(locale === 'fr' ? 'fr-FR' : 'en-US', {
+    maximumFractionDigits: decimals,
+    minimumFractionDigits: 0,
+  }).format(value);
+  return `${formatted}\u00A0${units[unitIdx]}`;
+}
+
 export function formatViews(count: number | null | undefined, locale: 'fr' | 'en'): string {
   const n = Math.max(0, Math.floor(count || 0));
   const formatted = new Intl.NumberFormat(

@@ -49,6 +49,7 @@ export function VideoEditorPanel({
   const [chaptersText, setChaptersText] = useState('');
   const [allowComments, setAllowComments] = useState(true);
   const [allowEmbed, setAllowEmbed] = useState(true);
+  const [allowDownload, setAllowDownload] = useState(false);
   const [selectedThumbnailKey, setSelectedThumbnailKey] = useState<string | null>(null);
   const [currentThumbUrl, setCurrentThumbUrl] = useState<string | null>(null);
   const [autoThumbnails, setAutoThumbnails] = useState<Array<{ key: string; url: string }>>([]);
@@ -79,6 +80,7 @@ export function VideoEditorPanel({
         setRecordedAt(v.recordedAt ? v.recordedAt.slice(0, 10) : '');
         setAllowComments(v.allowComments);
         setAllowEmbed(v.allowEmbed);
+        setAllowDownload(Boolean(v.allowDownload));
         setSelectedThumbnailKey(v.selectedThumbnailKey ?? null);
         setCurrentThumbUrl(v.thumbnailUrl);
         setAutoThumbnails(v.autoThumbnails ?? []);
@@ -152,6 +154,7 @@ export function VideoEditorPanel({
           selectedThumbnailKey,
           allowComments,
           allowEmbed,
+          allowDownload,
           tags,
           chapters,
           collectionIds: selectedCollections,
@@ -520,6 +523,14 @@ export function VideoEditorPanel({
               onChange={(e) => setAllowEmbed(e.target.checked)}
             />
             <span>{t('admin.allowEmbed')}</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={allowDownload}
+              onChange={(e) => setAllowDownload(e.target.checked)}
+            />
+            <span>{t('admin.allowDownload')}</span>
           </label>
         </div>
 

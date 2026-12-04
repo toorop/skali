@@ -1,4 +1,4 @@
-import { Code2, Eye, Folder, Lock, Pencil, Share2 } from 'lucide-react';
+import { Code2, Download, Eye, Folder, Lock, Pencil, Share2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { HlsPlayer } from '../components/player/HlsPlayer';
@@ -8,7 +8,7 @@ import { ShareDialog } from '../components/video/ShareDialog';
 import { useI18n } from '../i18n';
 import { ApiError, apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatDate, formatDuration, formatViews } from '../lib/format';
+import { formatDate, formatDuration, formatFileSize, formatViews } from '../lib/format';
 import type { PlaybackInfo, VideoDetail } from '../lib/types';
 
 export function VideoPage() {
@@ -181,6 +181,24 @@ export function VideoPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {playback.downloadUrl && (
+            <a
+              href={playback.downloadUrl}
+              download
+              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>
+                {t('video.download')}
+                {playback.downloadSizeBytes ? (
+                  <span className="ml-1 text-[var(--muted)] tabular-nums">
+                    ({formatFileSize(playback.downloadSizeBytes, locale)})
+                  </span>
+                ) : null}
+              </span>
+            </a>
+          )}
+
           {video.visibility === 'public' && video.allowEmbed && (
             <button
               type="button"

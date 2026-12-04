@@ -42,6 +42,7 @@ export interface VideoSummary {
   publishedAt: number | null;
   allowComments: boolean;
   allowEmbed: boolean;
+  allowDownload: boolean;
   viewsCount: number;
   thumbnailUrl: string | null;
   tags: string[];
@@ -67,6 +68,8 @@ export interface VideoDetail extends VideoSummary {
 export interface PlaybackInfo {
   masterUrl: string;
   spriteVttUrl: string | null;
+  downloadUrl: string | null;
+  downloadSizeBytes: number | null;
   expiresAt: number;
   mode: 'p' | 'r';
 }
