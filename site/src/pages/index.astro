@@ -2,7 +2,7 @@
 import Base from '../layouts/Base.astro';
 import DemoStage from '../components/DemoStage.astro';
 import ScreenshotCarousel from '../components/ScreenshotCarousel.astro';
-import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE, DOWNLOADS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
+import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE, DOWNLOADS, DOWNLOAD_OS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
 import { AUTHOR, AUTHOR_ID, SITE_URL, SOFTWARE_ID, WEBSITE_ID } from '../lib/schema';
 import shotWebHome from '../assets/screenshots/web-home.png';
 import shotWebPlayer from '../assets/screenshots/web-player.png';
@@ -148,8 +148,8 @@ const jsonLd = [
 				worldwide with zero bandwidth fees and zero cookie banners.
 			</p>
 			<div class="actions">
-				<a class="btn btn-solid" href="#download">Download Skali v{SKALI_VERSION}</a>
-				<a class="btn btn-line" href="/docs/one-click-deploy/">1-click setup guide</a>
+				<a class="btn btn-solid" href="#download" data-umami-event="cta-click" data-umami-event-label="hero-download">Download Skali v{SKALI_VERSION}</a>
+				<a class="btn btn-line" href="/docs/one-click-deploy/" data-umami-event="cta-click" data-umami-event-label="hero-setup-guide">1-click setup guide</a>
 			</div>
 		</div>
 	</div>
@@ -321,8 +321,8 @@ const jsonLd = [
 					<h3>Windows</h3>
 					<p class="dl-sub">Windows 10 / 11 (64-bit). User-level installer, no administrator rights required.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.windowsInstaller} data-dl-guide="/docs/install/?dl=windowsInstaller#windows-10--11-64-bit">Installer (.exe)</a>
-						<a class="btn btn-line" href={DOWNLOADS.windowsPortable} data-dl-guide="/docs/install/?dl=windowsPortable#windows-10--11-64-bit">Portable (.zip)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.windowsInstaller} data-dl-guide="/docs/install/?dl=windowsInstaller#windows-10--11-64-bit" data-dl-asset="windowsInstaller" data-dl-os={DOWNLOAD_OS.windowsInstaller} data-dl-version={SKALI_VERSION}>Installer (.exe)</a>
+						<a class="btn btn-line" href={DOWNLOADS.windowsPortable} data-dl-guide="/docs/install/?dl=windowsPortable#windows-10--11-64-bit" data-dl-asset="windowsPortable" data-dl-os={DOWNLOAD_OS.windowsPortable} data-dl-version={SKALI_VERSION}>Portable (.zip)</a>
 					</div>
 					<p class="dl-hint">Includes the GUI (<code>Skali.exe</code>) and CLI (<code>skali-cli.exe</code>).</p>
 				</div>
@@ -331,8 +331,8 @@ const jsonLd = [
 					<h3>macOS</h3>
 					<p class="dl-sub">Drag <code>Skali.app</code> into Applications. Apple Silicon &amp; Intel builds.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.macosArm64} data-dl-guide="/docs/install/?dl=macosArm64#macos-apple-silicon--intel">Apple Silicon (.dmg)</a>
-						<a class="btn btn-line" href={DOWNLOADS.macosX64} data-dl-guide="/docs/install/?dl=macosX64#macos-apple-silicon--intel">Intel (.dmg)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.macosArm64} data-dl-guide="/docs/install/?dl=macosArm64#macos-apple-silicon--intel" data-dl-asset="macosArm64" data-dl-os={DOWNLOAD_OS.macosArm64} data-dl-version={SKALI_VERSION}>Apple Silicon (.dmg)</a>
+						<a class="btn btn-line" href={DOWNLOADS.macosX64} data-dl-guide="/docs/install/?dl=macosX64#macos-apple-silicon--intel" data-dl-asset="macosX64" data-dl-os={DOWNLOAD_OS.macosX64} data-dl-version={SKALI_VERSION}>Intel (.dmg)</a>
 					</div>
 					<p class="dl-hint">
 						Not yet notarized by Apple: on macOS Sequoia, see the{' '}
@@ -344,12 +344,12 @@ const jsonLd = [
 					<h3>Linux</h3>
 					<p class="dl-sub">Universal AppImage, Debian/Ubuntu package, tarball, or Arch Linux <code>PKGBUILD</code>.</p>
 					<div class="dl-actions">
-						<a class="btn btn-solid" href={DOWNLOADS.linuxAppImage} data-dl-guide="/docs/install/?dl=linuxAppImage#linux-x86_64">AppImage (x86_64)</a>
-						<a class="btn btn-line" href={DOWNLOADS.linuxDeb} data-dl-guide="/docs/install/?dl=linuxDeb#linux-x86_64">.deb (amd64)</a>
+						<a class="btn btn-solid" href={DOWNLOADS.linuxAppImage} data-dl-guide="/docs/install/?dl=linuxAppImage#linux-x86_64" data-dl-asset="linuxAppImage" data-dl-os={DOWNLOAD_OS.linuxAppImage} data-dl-version={SKALI_VERSION}>AppImage (x86_64)</a>
+						<a class="btn btn-line" href={DOWNLOADS.linuxDeb} data-dl-guide="/docs/install/?dl=linuxDeb#linux-x86_64" data-dl-asset="linuxDeb" data-dl-os={DOWNLOAD_OS.linuxDeb} data-dl-version={SKALI_VERSION}>.deb (amd64)</a>
 					</div>
 					<p class="dl-hint">
-						Also available: <a href={DOWNLOADS.linuxTarball} data-dl-guide="/docs/install/?dl=linuxTarball#linux-x86_64">.tar.gz + install.sh</a> ·{' '}
-						<a href={DOWNLOADS.linuxPkgbuild} data-dl-guide="/docs/install/?dl=linuxPkgbuild#arch-linux--omarchy-pkgbuild">Arch PKGBUILD</a>
+						Also available: <a href={DOWNLOADS.linuxTarball} data-dl-guide="/docs/install/?dl=linuxTarball#linux-x86_64" data-dl-asset="linuxTarball" data-dl-os={DOWNLOAD_OS.linuxTarball} data-dl-version={SKALI_VERSION}>.tar.gz + install.sh</a> ·{' '}
+						<a href={DOWNLOADS.linuxPkgbuild} data-dl-guide="/docs/install/?dl=linuxPkgbuild#arch-linux--omarchy-pkgbuild" data-dl-asset="linuxPkgbuild" data-dl-os={DOWNLOAD_OS.linuxPkgbuild} data-dl-version={SKALI_VERSION}>Arch PKGBUILD</a>
 					</p>
 				</div>
 			</div>
@@ -381,8 +381,8 @@ const jsonLd = [
 		<div class="wrap">
 			<h2>Host your next video on your own terms.</h2>
 			<div class="actions">
-				<a class="btn btn-solid big" href="#download">Download Skali</a>
-				<a class="btn btn-line big" href="/docs/">Read the documentation</a>
+				<a class="btn btn-solid big" href="#download" data-umami-event="cta-click" data-umami-event-label="closing-download">Download Skali</a>
+				<a class="btn btn-line big" href="/docs/" data-umami-event="cta-click" data-umami-event-label="closing-docs">Read the documentation</a>
 			</div>
 			<p class="needs">
 				Requires a free Cloudflare account and Skali for Windows, macOS, or Linux.{' '}
@@ -462,13 +462,29 @@ const jsonLd = [
 </style>
 
 <script>
+	const trackDirectDownload = (a: HTMLAnchorElement) => {
+		const u = (window as Window & { umami?: { track: (name: string, data?: Record<string, string>) => void } }).umami;
+		u?.track('download', {
+			asset: a.dataset.dlAsset || '',
+			os: a.dataset.dlOs || '',
+			version: a.dataset.dlVersion || '',
+			url: a.href,
+		});
+	};
+
 	document.querySelectorAll<HTMLAnchorElement>('a[data-dl-guide]').forEach((a) => {
 		a.addEventListener('click', (e) => {
-			if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+			if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+				trackDirectDownload(a);
+				return;
+			}
 			const guide = a.dataset.dlGuide;
 			if (!guide) return;
 			e.preventDefault();
 			window.location.assign(guide);
+		});
+		a.addEventListener('auxclick', (e) => {
+			if (e.button === 1) trackDirectDownload(a);
 		});
 	});
 </script>

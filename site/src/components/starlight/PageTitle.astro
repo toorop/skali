@@ -1,6 +1,6 @@
 ---
 // Page title with "Copy page as Markdown" beside it (skipped on the 404 page).
-import { DOWNLOADS } from '../../lib/downloads';
+import { DOWNLOADS, DOWNLOAD_OS, SKALI_VERSION } from '../../lib/downloads';
 import { markdownUrl } from '../../lib/markdown';
 
 const { entry, id } = Astro.locals.starlightRoute;
@@ -19,7 +19,7 @@ const isInstallPage = id === 'docs/install' || id === 'docs/install.md';
 </div>
 
 {isInstallPage && (
-	<div id="skali-dl-banner" class="dl-banner" data-downloads={JSON.stringify(DOWNLOADS)} role="status" hidden>
+	<div id="skali-dl-banner" class="dl-banner" data-downloads={JSON.stringify(DOWNLOADS)} data-download-os={JSON.stringify(DOWNLOAD_OS)} data-version={SKALI_VERSION} role="status" hidden>
 		<span>
 			Starting download of <code id="skali-dl-file"></code>… Follow the steps below once it finishes.
 		</span>
@@ -75,12 +75,35 @@ const isInstallPage = id === 'docs/install' || id === 'docs/install.md';
 				const downloads = JSON.parse(dlBanner.dataset.downloads || '{}') as Record<string, string>;
 				const url = Object.prototype.hasOwnProperty.call(downloads, key) ? downloads[key] : '';
 				if (url) {
+					const downloadOs = JSON.parse(dlBanner.dataset.downloadOs || '{}') as Record<string, string>;
+					const os = Object.prototype.hasOwnProperty.call(downloadOs, key) ? downloadOs[key] : '';
+					const version = dlBanner.dataset.version || '';
 					const filename = url.split('/').pop() || 'Skali';
 					const fileEl = document.getElementById('skali-dl-file');
 					const retryEl = document.getElementById('skali-dl-retry') as HTMLAnchorElement | null;
 					if (fileEl) fileEl.textContent = filename;
-					if (retryEl) retryEl.href = url;
+					if (retryEl) {
+						retryEl.href = url;
+						retryEl.setAttribute('data-umami-event', 'download');
+						retryEl.setAttribute('data-umami-event-asset', key);
+						retryEl.setAttribute('data-umami-event-os', os);
+						retryEl.setAttribute('data-umami-event-version', version);
+						retryEl.setAttribute('data-umami-event-retry', 'true');
+						retryEl.setAttribute('data-umami-event-url', url);
+					}
 					dlBanner.hidden = false;
+
+					const sendDownloadEvent = () => {
+						const u = (window as Window & { umami?: { track: (name: string, data?: Record<string, string>) => void } }).umami;
+						if (u?.track) {
+							u.track('download', { asset: key, os, version, url });
+							return true;
+						}
+						return false;
+					};
+					if (!sendDownloadEvent()) {
+						window.addEventListener('load', () => { sendDownloadEvent(); }, { once: true });
+					}
 
 					// Remove ?dl= from the URL while keeping the #section hash so refresh doesn't re-download.
 					params.delete('dl');

@@ -23,10 +23,11 @@ export function linkEvent(href, host) {
 	return url.host === 'github.com' && url.pathname.startsWith('/toorop/skali/releases') ? 'download' : 'outbound';
 }
 
-/** Gives every external link an Umami event unless it already has one. */
+/** Gives every external link an Umami event unless it already has one (or handles tracking explicitly). */
 export function tagLinks(doc, host) {
 	for (const a of doc.querySelectorAll('a[href]')) {
-		const name = a.hasAttribute('data-umami-event') ? null : linkEvent(a.href, host);
+		if (a.hasAttribute('data-umami-event') || a.hasAttribute('data-dl-guide')) continue;
+		const name = linkEvent(a.href, host);
 		if (!name) continue;
 		a.setAttribute('data-umami-event', name);
 		a.setAttribute('data-umami-event-url', a.href);

@@ -35,3 +35,16 @@ export const DOWNLOADS = {
 	webBundle: `${BASE}/skali-web-v${SKALI_VERSION}.zip`,
 	checksums: `${BASE}/SHA256SUMS.txt`,
 } as const;
+
+export const DOWNLOAD_OS: Record<keyof typeof DOWNLOADS, string> = {
+	windowsInstaller: 'windows',
+	windowsPortable: 'windows',
+	macosArm64: 'macos',
+	macosX64: 'macos',
+	linuxAppImage: 'linux',
+	linuxDeb: 'linux',
+	linuxTarball: 'linux',
+	linuxPkgbuild: 'linux',
+	webBundle: 'web',
+	checksums: 'all',
+};
