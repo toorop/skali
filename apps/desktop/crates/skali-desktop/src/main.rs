@@ -3001,11 +3001,8 @@ impl App {
                 .spacing(10);
 
                 if let Some(err) = &self.cf_recover_error {
-                    connect_col = connect_col.push(
-                        text(err)
-                            .size(11)
-                            .color(Color::from_rgb8(0xF8, 0x71, 0x71)),
-                    );
+                    connect_col = connect_col
+                        .push(text(err).size(11).color(Color::from_rgb8(0xF8, 0x71, 0x71)));
                 }
 
                 if self.cf_recover_scanned {
@@ -3117,21 +3114,19 @@ impl App {
                     }
                 }
 
-                connect_col = connect_col
-                    .push(rule::horizontal(1))
-                    .push(
-                        button(
-                            text(if self.inst_show_manual_connect {
-                                s.inst_manual_hide
-                            } else {
-                                s.inst_manual_show
-                            })
-                            .size(11),
-                        )
-                        .on_press(Message::ToggleManualConnect)
-                        .padding([4, 8])
-                        .style(secondary_btn),
-                    );
+                connect_col = connect_col.push(rule::horizontal(1)).push(
+                    button(
+                        text(if self.inst_show_manual_connect {
+                            s.inst_manual_hide
+                        } else {
+                            s.inst_manual_show
+                        })
+                        .size(11),
+                    )
+                    .on_press(Message::ToggleManualConnect)
+                    .padding([4, 8])
+                    .style(secondary_btn),
+                );
 
                 if self.inst_show_manual_connect {
                     connect_col = connect_col.push(
@@ -3284,9 +3279,7 @@ impl App {
                             )
                             .push(
                                 button(text(s.cf_create_token).size(12))
-                                    .on_press(Message::OpenUrl(
-                                        CF_API_TOKEN_CREATE_URL.to_string()
-                                    ))
+                                    .on_press(Message::OpenUrl(CF_API_TOKEN_CREATE_URL.to_string()))
                                     .padding([8, 14])
                                     .style(primary_btn),
                             )

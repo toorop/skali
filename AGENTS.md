@@ -19,6 +19,7 @@ Open-source, self-hosted video platform built for Cloudflare (Workers + Static A
 - Release bundle check: `./scripts/build-web-bundle.sh <version> <out_dir>`
 
 ### Desktop & CLI (`apps/desktop`)
+- Format check (required by CI): `cargo fmt --manifest-path apps/desktop/Cargo.toml --all -- --check`
 - Lint: `cargo clippy --manifest-path apps/desktop/Cargo.toml --workspace --all-targets -- -D warnings`
 - Tests (includes FFmpeg integration test when `ffmpeg` is installed): `cargo test --manifest-path apps/desktop/Cargo.toml --workspace`
 
