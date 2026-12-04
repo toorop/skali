@@ -7,6 +7,7 @@ pub struct Strings {
     pub tab_settings: &'static str,
     pub drop_hint: &'static str,
     pub drop_active: &'static str,
+    pub drop_disabled_no_ffmpeg: &'static str,
     pub add_videos: &'static str,
     pub start_queue: &'static str,
     pub clear_completed: &'static str,
@@ -177,8 +178,13 @@ pub fn strings(lang: Language) -> Strings {
             tab_youtube: "YouTube",
             tab_instances: "Instances",
             tab_settings: "Réglages",
-            drop_hint: "Glissez-déposez vos vidéos ici, collez-les (Ctrl+V) ou cliquez pour parcourir",
+            drop_hint: if cfg!(target_os = "macos") {
+                "Glissez-déposez vos vidéos ici, collez-les (Cmd+V) ou cliquez pour parcourir"
+            } else {
+                "Glissez-déposez vos vidéos ici, collez-les (Ctrl+V) ou cliquez pour parcourir"
+            },
             drop_active: "Relâchez pour ajouter à la file de publication",
+            drop_disabled_no_ffmpeg: "Installez FFmpeg et FFprobe pour ajouter ou déposer des vidéos",
             add_videos: "Ajouter des vidéos",
             start_queue: "Lancer la publication",
             clear_completed: "Effacer terminées",
@@ -351,8 +357,13 @@ pub fn strings(lang: Language) -> Strings {
             tab_youtube: "YouTube",
             tab_instances: "Instances",
             tab_settings: "Settings",
-            drop_hint: "Drag and drop videos here, paste copied files (Ctrl+V), or click to browse",
+            drop_hint: if cfg!(target_os = "macos") {
+                "Drag and drop videos here, paste copied files (Cmd+V), or click to browse"
+            } else {
+                "Drag and drop videos here, paste copied files (Ctrl+V), or click to browse"
+            },
             drop_active: "Drop files to add them to the upload queue",
+            drop_disabled_no_ffmpeg: "Install FFmpeg and FFprobe to add or drop videos",
             add_videos: "Add videos",
             start_queue: "Start publishing",
             clear_completed: "Clear completed",

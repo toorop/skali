@@ -662,6 +662,9 @@ impl App {
     }
 
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>) {
+        if self.ffmpeg_bins.is_none() {
+            return;
+        }
         let Some(inst_name) = self.config.active_instance_config().map(|i| i.name.clone()) else {
             return;
         };
@@ -690,11 +693,15 @@ impl App {
             return Task::none();
         };
 
+        let has_ytdlp = self.ytdlp_bin.is_some();
         let next_idx = self.queue.jobs.iter().position(|j| {
-            matches!(
+            let runnable_status = matches!(
                 j.status,
                 JobStatus::Pending | JobStatus::Downloading | JobStatus::Uploading
-            )
+            );
+            let needs_ytdlp = j.youtube_source.is_some()
+                && (j.source_path.as_os_str().is_empty() || !j.source_path.exists());
+            runnable_status && (!needs_ytdlp || has_ytdlp)
         });
 
         let Some(idx) = next_idx else {
@@ -789,29 +796,36 @@ impl App {
                 self.window_maximized = max;
                 Task::none()
             }
-            Message::PickFiles => Task::perform(
-                async {
-                    let files = rfd::AsyncFileDialog::new()
-                        .add_filter(
-                            "Video",
-                            &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "ts"],
-                        )
-                        .pick_files()
-                        .await;
-                    files
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|h| h.path().to_path_buf())
-                        .collect()
-                },
-                Message::FilesPicked,
-            ),
+            Message::PickFiles => {
+                if self.ffmpeg_bins.is_none() {
+                    return Task::none();
+                }
+                Task::perform(
+                    async {
+                        let files = rfd::AsyncFileDialog::new()
+                            .add_filter(
+                                "Video",
+                                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "ts"],
+                            )
+                            .pick_files()
+                            .await;
+                        files
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| h.path().to_path_buf())
+                            .collect()
+                    },
+                    Message::FilesPicked,
+                )
+            }
             Message::FilesPicked(paths) => {
                 self.enqueue_paths(paths);
                 Task::none()
             }
             Message::FileHovered => {
-                self.hovering_file = true;
+                if self.ffmpeg_bins.is_some() && self.tab == Tab::Publish {
+                    self.hovering_file = true;
+                }
                 Task::none()
             }
             Message::FileHoverLeft => {
@@ -820,10 +834,15 @@ impl App {
             }
             Message::FileDropped(path) => {
                 self.hovering_file = false;
-                self.enqueue_paths(vec![path]);
+                if self.ffmpeg_bins.is_some() {
+                    self.enqueue_paths(vec![path]);
+                }
                 Task::none()
             }
             Message::PasteFilesShortcut => {
+                if self.ffmpeg_bins.is_none() {
+                    return Task::none();
+                }
                 // On Linux Wayland, file managers place copied file paths in `text/uri-list`
                 // (or `x-special/gnome-copied-files`). Try `wl-paste` first, then fall back to Iced clipboard.
                 #[cfg(target_os = "linux")]
@@ -847,6 +866,9 @@ impl App {
                 clipboard::read().map(Message::ClipboardFilesRead)
             }
             Message::ClipboardFilesRead(text_opt) => {
+                if self.ffmpeg_bins.is_none() {
+                    return Task::none();
+                }
                 if let Some(raw) = text_opt {
                     let paths = parse_clipboard_file_paths(&raw);
                     if !paths.is_empty() {
@@ -2224,7 +2246,7 @@ impl App {
                 Task::none()
             }
             Message::AnalyzeYoutube => {
-                if self.yt_analyzing {
+                if self.yt_analyzing || self.ffmpeg_bins.is_none() {
                     return Task::none();
                 }
                 let Some(ytdlp) = self.ytdlp_bin.clone() else {
@@ -2292,6 +2314,9 @@ impl App {
                 Task::none()
             }
             Message::ImportSelectedYoutube => {
+                if self.ytdlp_bin.is_none() || self.ffmpeg_bins.is_none() {
+                    return Task::none();
+                }
                 let Some(inst_name) = self.config.active_instance_config().map(|i| i.name.clone())
                 else {
                     return Task::none();
@@ -2728,11 +2753,16 @@ impl App {
             PresetOption(EncodePreset::Eco, lang),
         ];
 
+        let ffmpeg_ready = self.ffmpeg_bins.is_some();
+        let has_ytdlp = self.ytdlp_bin.is_some();
         let has_runnable = self.queue.jobs.iter().any(|j| {
-            matches!(
+            let runnable_status = matches!(
                 j.status,
                 JobStatus::Pending | JobStatus::Downloading | JobStatus::Uploading
-            )
+            );
+            let needs_ytdlp = j.youtube_source.is_some()
+                && (j.source_path.as_os_str().is_empty() || !j.source_path.exists());
+            runnable_status && (!needs_ytdlp || has_ytdlp)
         });
         let has_completed = self
             .queue
@@ -2740,18 +2770,18 @@ impl App {
             .iter()
             .any(|j| j.status == JobStatus::Completed);
         let can_start = self.running_job_id.is_none()
-            && self.ffmpeg_bins.is_some()
+            && ffmpeg_ready
             && !self.config.instances.is_empty()
             && has_runnable;
 
         let actions_group = row![
             button(text(s.add_videos).size(14))
-                .on_press(Message::PickFiles)
+                .on_press_maybe(ffmpeg_ready.then_some(Message::PickFiles))
                 .padding([7, 13])
-                .style(if has_runnable {
-                    secondary_btn
-                } else {
+                .style(if ffmpeg_ready && !has_runnable {
                     primary_btn
+                } else {
+                    secondary_btn
                 }),
             button(text(s.start_queue).size(14))
                 .on_press_maybe(can_start.then_some(Message::StartQueue))
@@ -2824,35 +2854,48 @@ impl App {
 
         content = content.push(toolbar);
 
-        let hovering = self.hovering_file;
+        let hovering = ffmpeg_ready && self.hovering_file;
+        let drop_label = if !ffmpeg_ready {
+            if self.ffmpeg_detecting {
+                s.bin_status_detecting
+            } else {
+                s.drop_disabled_no_ffmpeg
+            }
+        } else if hovering {
+            s.drop_active
+        } else {
+            s.drop_hint
+        };
         let drop_zone = button(
-            container(
-                text(if hovering { s.drop_active } else { s.drop_hint })
-                    .size(14)
-                    .color(if hovering {
-                        Color::from_rgb8(0xEC, 0xEE, 0xF2)
-                    } else {
-                        Color::from_rgb8(0x8C, 0x93, 0xA3)
-                    }),
-            )
+            container(text(drop_label).size(14).color(if !ffmpeg_ready {
+                Color::from_rgb8(0x5E, 0x65, 0x75)
+            } else if hovering {
+                Color::from_rgb8(0xEC, 0xEE, 0xF2)
+            } else {
+                Color::from_rgb8(0x8C, 0x93, 0xA3)
+            }))
             .width(Length::Fill)
             .padding([22, 16])
             .center_x(Length::Fill),
         )
-        .on_press(Message::PickFiles)
+        .on_press_maybe(ffmpeg_ready.then_some(Message::PickFiles))
         .width(Length::Fill)
         .padding(0)
         .style(move |_theme, status| {
-            let hovered = hovering || matches!(status, button::Status::Hovered);
+            let hovered = ffmpeg_ready && (hovering || matches!(status, button::Status::Hovered));
             button::Style {
-                background: Some(Background::Color(if hovered {
+                background: Some(Background::Color(if !ffmpeg_ready {
+                    Color::from_rgb8(0x0E, 0x10, 0x15)
+                } else if hovered {
                     Color::from_rgb8(0x18, 0x1B, 0x23)
                 } else {
                     Color::from_rgb8(0x12, 0x14, 0x1A)
                 })),
                 text_color: Color::from_rgb8(0x9A, 0xA0, 0xAD),
                 border: Border {
-                    color: if hovering {
+                    color: if !ffmpeg_ready {
+                        Color::from_rgb8(0x1D, 0x20, 0x29)
+                    } else if hovering {
                         Color::from_rgb8(0xEC, 0xEE, 0xF2)
                     } else if hovered {
                         Color::from_rgb8(0x3A, 0x41, 0x52)
@@ -3056,8 +3099,24 @@ impl App {
             ));
         }
 
-        let can_analyze =
-            !self.yt_analyzing && self.ytdlp_bin.is_some() && !self.yt_url_input.trim().is_empty();
+        let yt_ready = self.ytdlp_bin.is_some() && self.ffmpeg_bins.is_some();
+        if !yt_ready {
+            if self.ffmpeg_detecting || self.ytdlp_detecting {
+                content = content.push(
+                    container(
+                        text(s.bin_status_detecting)
+                            .size(14)
+                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                    )
+                    .padding(20)
+                    .width(Length::Fill)
+                    .style(surface_box),
+                );
+            }
+            return content.into();
+        }
+
+        let can_analyze = !self.yt_analyzing && !self.yt_url_input.trim().is_empty();
 
         let search_card = container(
             column![
