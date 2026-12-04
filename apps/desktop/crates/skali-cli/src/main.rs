@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use skali_core::config::{AppConfig, InstanceConfig, Language};
 use skali_core::deploy::{
-    BundleSource, CfRegion, CloudflareApi, DeployEvent, DeployNewParams, deploy_new_instance,
-    detect_default_region, rollback_instance, update_instance,
+    BundleSource, CfRegion, CloudflareApi, DeployEvent, DeployNewParams, adopt_skali_instance,
+    deploy_new_instance, detect_default_region, discover_skali_instances, normalize_instance_url,
+    rollback_instance, update_instance,
 };
 use skali_core::encode::{EncodePlan, EncodePreset, HwAccelPreference, encode_video_package};
 use skali_core::ffmpeg::{
@@ -119,6 +120,21 @@ enum Commands {
         /// Optional local skali-web-*.zip bundle (defaults to latest GitHub Release)
         #[arg(long)]
         bundle: Option<PathBuf>,
+    },
+    /// Recover and link existing Cloudflare Skali instances (new computer or Wrangler deployment)
+    Recover {
+        /// Cloudflare API token (or set CLOUDFLARE_API_TOKEN env var)
+        #[arg(long)]
+        cf_token: Option<String>,
+        /// Optional Worker script name to recover (defaults to all discovered Skali Workers)
+        #[arg(long)]
+        script: Option<String>,
+        /// Optional local instance label (only applies when recovering a single instance)
+        #[arg(long)]
+        name: Option<String>,
+        /// Only scan and print discovered instances without modifying local config or D1
+        #[arg(long)]
+        list_only: bool,
     },
     /// Update a Cloudflare-managed Skali Web instance to the latest release
     Update {
@@ -669,6 +685,79 @@ async fn main() -> Result<()> {
                 "\nDeployed Skali v{} -> {}\nInstance '{}' saved and set as active.",
                 res.web_version, res.instance.base_url, res.instance.name
             );
+        }
+
+        Commands::Recover {
+            cf_token,
+            script,
+            name,
+            list_only,
+        } => {
+            let token = cf_token
+                .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").ok())
+                .or_else(|| cfg.cloudflare_api_token.clone())
+                .context(
+                    "Missing Cloudflare API token (--cf-token, CLOUDFLARE_API_TOKEN, or saved in config)",
+                )?;
+            println!("Scanning Cloudflare account(s) for Skali Workers…");
+            let mut found = discover_skali_instances(&token).await?;
+            if let Some(ref target_script) = script {
+                found.retain(|d| d.script_name == *target_script);
+            }
+            if found.is_empty() {
+                println!("No Skali Worker instances found on this Cloudflare account.");
+                return Ok(());
+            }
+
+            for d in &found {
+                let ver = d
+                    .deployed_web_version
+                    .as_deref()
+                    .map(|v| format!("v{v}"))
+                    .unwrap_or_else(|| "unknown version".to_string());
+                println!(
+                    "  • {} ({}) -> {} [{}] (D1: {}, R2: {})",
+                    d.site_name, d.script_name, d.base_url, ver, d.d1_database_name, d.r2_bucket_name
+                );
+            }
+
+            if list_only {
+                return Ok(());
+            }
+
+            let custom_name = if found.len() == 1 { name } else { None };
+            let mut adopted_count = 0usize;
+            for d in &found {
+                let target_url_norm = normalize_instance_url(&d.base_url);
+                let existing = cfg.instances.iter().find(|i| {
+                    normalize_instance_url(&i.base_url) == target_url_norm
+                        || i.cloudflare
+                            .as_ref()
+                            .is_some_and(|c| c.account_id == d.account_id && c.script_name == d.script_name)
+                });
+                let desired_name = custom_name
+                    .clone()
+                    .or_else(|| existing.map(|e| e.name.clone()));
+                let existing_key = existing.map(|e| e.api_key.clone());
+
+                let inst = adopt_skali_instance(
+                    &token,
+                    d,
+                    desired_name,
+                    existing_key,
+                    print_deploy_event,
+                )
+                .await?;
+                let inst_name = inst.name.clone();
+                let inst_url = inst.base_url.clone();
+                cfg.upsert_instance(inst);
+                adopted_count += 1;
+                println!("Recovered '{inst_name}' ({inst_url}) with full Cloudflare management.");
+            }
+
+            cfg.cloudflare_api_token = Some(token);
+            cfg.save()?;
+            println!("\nSaved {adopted_count} instance(s). You can now run `skali publish`, `skali update`, or `skali rollback`.");
         }
 
         Commands::Update {
