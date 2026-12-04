@@ -11,6 +11,7 @@ use skali_core::deploy::{
 use skali_core::encode::HwAccelPreference;
 use skali_core::ffmpeg::{DownloadProgress, FfmpegBins, download_managed_ffmpeg};
 use skali_core::import::{YtdlpBin, download_managed_ytdlp};
+use skali_core::updates::{AppUpdateResult, LatestReleaseInfo, download_app_update};
 use skali_core::upload::{PublishEvent, PublishJob, run_publish_job};
 
 #[derive(Debug, Clone)]
@@ -96,6 +97,28 @@ pub fn download_ytdlp_stream() -> impl Stream<Item = YtdlpDownloadEvent> {
             .await
             .map_err(|e| e.to_string());
             let _ = sender.send(YtdlpDownloadEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum AppUpdateStreamEvent {
+    Progress(DownloadProgress),
+    Done(Result<AppUpdateResult, String>),
+}
+
+pub fn download_app_update_stream(
+    release: LatestReleaseInfo,
+) -> impl Stream<Item = AppUpdateStreamEvent> {
+    stream::channel(
+        32,
+        move |mut sender: mpsc::Sender<AppUpdateStreamEvent>| async move {
+            let res = download_app_update(&release, |p| {
+                let _ = sender.try_send(AppUpdateStreamEvent::Progress(p));
+            })
+            .await
+            .map_err(|e| e.to_string());
+            let _ = sender.send(AppUpdateStreamEvent::Done(res)).await;
         },
     )
 }
