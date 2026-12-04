@@ -1,7 +1,7 @@
 import { AwsClient } from 'aws4fetch';
 import type { Env } from '../env';
 
-const ALLOWED_UPLOAD_PREFIXES = ['hls/', 'thumbs/', 'sprite/'] as const;
+const ALLOWED_UPLOAD_PREFIXES = ['hls/', 'thumbs/', 'sprite/', 'download/'] as const;
 const ALLOWED_UPLOAD_EXTENSIONS = [
   '.m3u8',
   '.m4s',

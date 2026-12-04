@@ -183,6 +183,36 @@ export async function canPlayVideo(
 }
 
 /**
+ * Checks whether an actor who can already play a video is allowed to download it.
+ * Admins and the video owner can always download; everyone else requires `allowDownload`.
+ */
+export function isDownloadAllowedForActor(
+  user: AuthUser | null,
+  video: Pick<typeof schema.videos.$inferSelect, 'ownerId' | 'allowDownload'>,
+): boolean {
+  if (user && (user.role === 'admin' || user.id === video.ownerId)) {
+    return true;
+  }
+  return Boolean(video.allowDownload);
+}
+
+/**
+ * Full download authorization check: actor must be able to play the video AND
+ * either be admin/owner or have `allowDownload` enabled on the video.
+ */
+export async function canDownloadVideo(
+  db: DrizzleD1Database<typeof schema>,
+  user: AuthUser | null,
+  video: typeof schema.videos.$inferSelect,
+  shareCtx: ShareContext | null = null,
+): Promise<boolean> {
+  if (!isDownloadAllowedForActor(user, video)) {
+    return false;
+  }
+  return canPlayVideo(db, user, video, shareCtx);
+}
+
+/**
  * Checks whether an actor can view a collection.
  */
 export async function canViewCollection(
