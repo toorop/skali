@@ -4236,7 +4236,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skali-cli"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "skali-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "skali-desktop"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "iced",
