@@ -4,12 +4,12 @@ use uuid::Uuid;
 
 use skali_core::config::AppConfig;
 use skali_core::encode::{EncodePlan, EncodePreset, encode_video_package};
-use skali_core::ffmpeg::{HwEncoder, locate_ffmpeg, probe_media};
+use skali_core::ffmpeg::{HwEncoder, locate_ffmpeg, locate_system_ffmpeg, probe_media};
 
 #[tokio::test]
 async fn encodes_synthetic_video_to_hls_fmp4_thumbs_and_sprite() {
     let cfg = AppConfig::default();
-    let Some(bins) = locate_ffmpeg(&cfg) else {
+    let Some(bins) = locate_ffmpeg(&cfg).or_else(locate_system_ffmpeg) else {
         eprintln!("Skipping FFmpeg integration test: ffmpeg not installed");
         return;
     };
