@@ -15,6 +15,10 @@ use crate::updates::{APP_VERSION, fetch_latest_release};
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const DEFAULT_COMPAT_DATE: &str = "2026-11-01";
 
+/// Pre-filled Cloudflare dashboard link requesting the exact minimum permissions
+/// required for 1-click deploy, recovery/adoption, updates, rollback, and teardown.
+pub const CF_API_TOKEN_CREATE_URL: &str = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Skali";
+
 const DEFAULT_RUN_WORKER_FIRST: &[&str] = &[
     "/",
     "/collections",
@@ -209,6 +213,47 @@ pub struct CfZone {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CfWorkerDomain {
+    pub hostname: String,
+    pub service: String,
+    #[serde(default)]
+    pub zone_id: Option<String>,
+}
+
+/// Skali Worker instance discovered directly from Cloudflare REST APIs
+/// (covers both 1-click deployed and manual Wrangler deployments).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredSkaliInstance {
+    pub account_id: String,
+    pub account_name: String,
+    pub script_name: String,
+    pub base_url: String,
+    pub site_name: String,
+    pub admin_email: String,
+    pub email_from: Option<String>,
+    pub d1_database_id: String,
+    pub d1_database_name: String,
+    pub r2_bucket_name: String,
+    pub custom_domain: Option<String>,
+    pub enable_email_binding: bool,
+    pub deployed_web_version: Option<String>,
+    pub current_cf_version_id: Option<String>,
+    pub previous_cf_version_id: Option<String>,
+    pub verified_health: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSkaliBindings {
+    pub d1_database_id: String,
+    pub r2_bucket_name: String,
+    pub enable_email_binding: bool,
+    pub app_url: Option<String>,
+    pub site_name: Option<String>,
+    pub admin_email: Option<String>,
+    pub email_from: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum BundleSource {
     LatestGitHubRelease,
@@ -394,6 +439,201 @@ impl CloudflareApi {
             return Ok(Vec::new());
         }
         Self::parse_cf(resp, "List Cloudflare zones").await
+    }
+
+    pub async fn list_worker_scripts(&self, account_id: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct ScriptItem {
+            id: String,
+        }
+        let resp = self
+            .http
+            .get(format!("{CF_API_BASE}/accounts/{account_id}/workers/scripts"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Could not list Cloudflare Workers")?;
+        let items: Vec<ScriptItem> = Self::parse_cf(resp, "List Cloudflare Workers").await?;
+        Ok(items.into_iter().map(|s| s.id).collect())
+    }
+
+    pub async fn get_worker_settings(
+        &self,
+        account_id: &str,
+        script_name: &str,
+    ) -> Result<Value> {
+        let resp = self
+            .http
+            .get(format!(
+                "{CF_API_BASE}/accounts/{account_id}/workers/scripts/{script_name}/settings"
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .with_context(|| format!("Could not read settings for Worker '{script_name}'"))?;
+        Self::parse_cf(resp, "Get Worker settings").await
+    }
+
+    pub async fn list_worker_domains(&self, account_id: &str) -> Result<Vec<CfWorkerDomain>> {
+        let resp = self
+            .http
+            .get(format!("{CF_API_BASE}/accounts/{account_id}/workers/domains"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Could not list Cloudflare Worker custom domains")?;
+        if resp.status().as_u16() == 403 {
+            return Ok(Vec::new());
+        }
+        Self::parse_cf(resp, "List Worker custom domains").await
+    }
+
+    pub async fn list_d1_databases(&self, account_id: &str) -> Result<HashMap<String, String>> {
+        #[derive(Deserialize)]
+        struct D1Item {
+            uuid: String,
+            name: String,
+        }
+        let resp = self
+            .http
+            .get(format!(
+                "{CF_API_BASE}/accounts/{account_id}/d1/database?per_page=100"
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("Could not list Cloudflare D1 databases")?;
+        let items: Vec<D1Item> = Self::parse_cf(resp, "List D1 databases").await?;
+        Ok(items.into_iter().map(|d| (d.uuid, d.name)).collect())
+    }
+
+    /// Reads site_name and admin email directly from an existing Skali D1 database
+    /// (used as fallback during instance recovery when Worker plain-text vars are minimal).
+    pub async fn read_d1_site_metadata(
+        &self,
+        account_id: &str,
+        db_id: &str,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let mut site_name = None;
+        let mut admin_email = None;
+
+        if let Ok(rows) = self
+            .query_d1(
+                account_id,
+                db_id,
+                "SELECT value FROM site_settings WHERE key = 'site_name' LIMIT 1",
+                vec![],
+            )
+            .await
+            && let Some(val) = rows
+                .first()
+                .and_then(|r| r.get("value"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            site_name = Some(val.to_string());
+        }
+
+        if let Ok(rows) = self
+            .query_d1(
+                account_id,
+                db_id,
+                "SELECT email FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1",
+                vec![],
+            )
+            .await
+            && let Some(val) = rows
+                .first()
+                .and_then(|r| r.get("email"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            admin_email = Some(val.to_string());
+        }
+
+        Ok((site_name, admin_email))
+    }
+
+    /// Creates a new revocable API key in an existing Skali D1 database for this computer,
+    /// without modifying existing `site_settings` or admin records.
+    pub async fn create_device_api_key(
+        &self,
+        account_id: &str,
+        db_id: &str,
+        fallback_admin_email: &str,
+        key_label: &str,
+    ) -> Result<String> {
+        let now = unix_now_sec();
+        let existing = self
+            .query_d1(
+                account_id,
+                db_id,
+                "SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1",
+                vec![],
+            )
+            .await?;
+
+        let user_id = if let Some(id) = existing
+            .first()
+            .and_then(|r| r.get("id"))
+            .and_then(|v| v.as_str())
+        {
+            id.to_string()
+        } else {
+            // Fresh or unbootstrapped DB: fall back to creating the admin user cleanly
+            let email = fallback_admin_email.trim().to_ascii_lowercase();
+            let effective_email = if email.is_empty() {
+                "admin@example.com".to_string()
+            } else {
+                email
+            };
+            let new_uid = random_short_id(21);
+            let display_name = effective_email
+                .split('@')
+                .next()
+                .unwrap_or("Admin")
+                .to_string();
+            self.query_d1(
+                account_id,
+                db_id,
+                "INSERT INTO users (id, email, display_name, role, locale, invited_by, created_at) \
+                 VALUES (?, ?, ?, 'admin', 'fr', NULL, ?)",
+                vec![
+                    json!(&new_uid),
+                    json!(&effective_email),
+                    json!(&display_name),
+                    json!(now),
+                ],
+            )
+            .await?;
+            new_uid
+        };
+
+        let raw_key = format!("skl_{}", random_hex(48));
+        let key_prefix = raw_key[..12].to_string();
+        let key_hash = sha256_hex(raw_key.as_bytes());
+        let key_id = random_short_id(21);
+
+        self.query_d1(
+            account_id,
+            db_id,
+            "INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, scopes, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                json!(key_id),
+                json!(user_id),
+                json!(key_label),
+                json!(key_prefix),
+                json!(key_hash),
+                json!("[\"upload\",\"videos:write\"]"),
+                json!(now),
+            ],
+        )
+        .await?;
+
+        Ok(raw_key)
     }
 
     pub async fn get_workers_subdomain(&self, account_id: &str) -> Result<Option<String>> {
@@ -1554,6 +1794,7 @@ pub async fn deploy_new_instance(
             region: params.region.code().to_string(),
             custom_domain: params.custom_domain.map(|(h, _)| h),
             admin_email: params.admin_email,
+            email_from: Some(email_from),
             site_name: params.site_name,
             enable_email_binding: email_binding_enabled,
             deployed_web_version: Some(bundle.version.clone()),
@@ -1630,17 +1871,24 @@ pub async fn update_instance(
         total,
         message: format!("Deploying Worker {} v{}…", meta.script_name, bundle.version),
     });
-    let email_from = if let Some(ref hostname) = meta.custom_domain {
-        let parts: Vec<&str> = hostname.split('.').collect();
-        let apex = if parts.len() >= 2 {
-            parts[parts.len() - 2..].join(".")
-        } else {
-            hostname.clone()
-        };
-        format!("noreply@{apex}")
-    } else {
-        "noreply@example.com".to_string()
-    };
+    let email_from = meta
+        .email_from
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if let Some(ref hostname) = meta.custom_domain {
+                let parts: Vec<&str> = hostname.split('.').collect();
+                let apex = if parts.len() >= 2 {
+                    parts[parts.len() - 2..].join(".")
+                } else {
+                    hostname.clone()
+                };
+                format!("noreply@{apex}")
+            } else {
+                "noreply@example.com".to_string()
+            }
+        });
 
     let worker_meta = build_worker_metadata(WorkerMetadataParams {
         bundle: &bundle,
@@ -1780,6 +2028,417 @@ pub async fn destroy_instance(
     )));
 
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Discovery & recovery of existing Cloudflare Skali instances (new PC / Wrangler)
+// ---------------------------------------------------------------------------
+
+/// Parses a Cloudflare `GET /workers/scripts/{script}/settings` result object and extracts
+/// Skali bindings (`DB` D1 database + `MEDIA_BUCKET` R2 bucket + optional `EMAIL` & vars).
+/// Returns `None` if the Worker is not a Skali instance.
+pub fn parse_skali_worker_settings(settings_result: &Value) -> Option<ParsedSkaliBindings> {
+    let bindings = settings_result.get("bindings")?.as_array()?;
+
+    let mut d1_database_id: Option<String> = None;
+    let mut r2_bucket_name: Option<String> = None;
+    let mut enable_email_binding = false;
+    let mut app_url: Option<String> = None;
+    let mut site_name: Option<String> = None;
+    let mut admin_email: Option<String> = None;
+    let mut email_from: Option<String> = None;
+
+    for b in bindings {
+        let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+
+        match (btype, name) {
+            ("d1", "DB") => {
+                if let Some(id) = b
+                    .get("id")
+                    .or_else(|| b.get("database_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    d1_database_id = Some(id.to_string());
+                }
+            }
+            ("r2_bucket", "MEDIA_BUCKET") => {
+                if let Some(bkt) = b
+                    .get("bucket_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    r2_bucket_name = Some(bkt.to_string());
+                }
+            }
+            ("send_email", "EMAIL") => {
+                enable_email_binding = true;
+            }
+            ("plain_text", var_name) => {
+                let val = b
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                match var_name {
+                    "APP_URL" => app_url = val,
+                    "SITE_NAME" => site_name = val,
+                    "ADMIN_EMAIL" => admin_email = val,
+                    "EMAIL_FROM" => email_from = val,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Some(ParsedSkaliBindings {
+        d1_database_id: d1_database_id?,
+        r2_bucket_name: r2_bucket_name?,
+        enable_email_binding,
+        app_url,
+        site_name,
+        admin_email,
+        email_from,
+    })
+}
+
+/// Extracts `(current_version_id, previous_distinct_version_id)` from Cloudflare's
+/// `GET /workers/scripts/{script}/deployments` ordering (newest first).
+pub fn extract_deployment_version_pair(
+    version_ids: &[String],
+) -> (Option<String>, Option<String>) {
+    let current = version_ids.first().cloned();
+    let previous = current.as_ref().and_then(|cur| {
+        version_ids
+            .iter()
+            .skip(1)
+            .find(|v| v.as_str() != cur.as_str())
+            .cloned()
+    });
+    (current, previous)
+}
+
+/// Reconstructs a `DiscoveredSkaliInstance` purely from Cloudflare API responses.
+/// Supports 1-click deployments (custom domain or `*.workers.dev`) as well as manual
+/// Wrangler deployments (custom domain, Worker Routes with `APP_URL`, custom `EMAIL_FROM`).
+#[allow(clippy::too_many_arguments)]
+pub fn reconstruct_discovered_instance(
+    account_id: &str,
+    account_name: &str,
+    script_name: &str,
+    parsed: &ParsedSkaliBindings,
+    worker_domains: &[CfWorkerDomain],
+    workers_subdomain: Option<&str>,
+    d1_names: &HashMap<String, String>,
+    deployment_version_ids: &[String],
+) -> Option<DiscoveredSkaliInstance> {
+    let matched_domain = worker_domains
+        .iter()
+        .find(|d| d.service == script_name)
+        .map(|d| d.hostname.trim().trim_end_matches('/').to_string())
+        .filter(|h| !h.is_empty());
+
+    let app_url_prod = parsed
+        .app_url
+        .as_deref()
+        .map(|u| u.trim().trim_end_matches('/'))
+        .filter(|u| {
+            u.starts_with("https://")
+                && !u.contains("localhost")
+                && !u.contains("127.0.0.1")
+        })
+        .map(str::to_string);
+
+    let (base_url, custom_domain) = if let Some(host) = matched_domain {
+        (format!("https://{host}"), Some(host))
+    } else if let Some(url) = app_url_prod {
+        let host = url
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let custom = if !host.is_empty() && !host.ends_with(".workers.dev") {
+            Some(host)
+        } else {
+            None
+        };
+        (url, custom)
+    } else if let Some(sub) = workers_subdomain.filter(|s| !s.trim().is_empty()) {
+        (format!("https://{script_name}.{sub}.workers.dev"), None)
+    } else {
+        return None;
+    };
+
+    let d1_database_name = d1_names
+        .get(&parsed.d1_database_id)
+        .cloned()
+        .unwrap_or_else(|| format!("{script_name}-db"));
+
+    let (current_cf_version_id, previous_cf_version_id) =
+        extract_deployment_version_pair(deployment_version_ids);
+
+    Some(DiscoveredSkaliInstance {
+        account_id: account_id.to_string(),
+        account_name: account_name.to_string(),
+        script_name: script_name.to_string(),
+        base_url,
+        site_name: parsed
+            .site_name
+            .clone()
+            .unwrap_or_else(|| script_name.to_string()),
+        admin_email: parsed.admin_email.clone().unwrap_or_default(),
+        email_from: parsed.email_from.clone(),
+        d1_database_id: parsed.d1_database_id.clone(),
+        d1_database_name,
+        r2_bucket_name: parsed.r2_bucket_name.clone(),
+        custom_domain,
+        enable_email_binding: parsed.enable_email_binding,
+        deployed_web_version: None,
+        current_cf_version_id,
+        previous_cf_version_id,
+        verified_health: false,
+    })
+}
+
+/// Normalizes an instance URL for case-insensitive matching across local configs & Cloudflare.
+pub fn normalize_instance_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Scans all Cloudflare accounts accessible to `api_token` and returns every discovered
+/// Skali Worker instance (both 1-click and Wrangler-deployed), enriched with live `/api/health`
+/// version checks and D1 metadata fallbacks.
+pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredSkaliInstance>> {
+    let cf = CloudflareApi::new(api_token)?;
+    let accounts = cf.list_accounts().await?;
+    let health_http = reqwest::Client::builder()
+        .user_agent(format!("Skali/{APP_VERSION}"))
+        .timeout(Duration::from_secs(8))
+        .build()?;
+
+    let mut discovered = Vec::new();
+
+    for acc in accounts {
+        let scripts = match cf.list_worker_scripts(&acc.id).await {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        if scripts.is_empty() {
+            continue;
+        }
+
+        let worker_domains = cf.list_worker_domains(&acc.id).await.unwrap_or_default();
+        let d1_names = cf.list_d1_databases(&acc.id).await.unwrap_or_default();
+        let workers_subdomain = cf
+            .get_workers_subdomain(&acc.id)
+            .await
+            .ok()
+            .flatten();
+
+        for script_name in scripts {
+            let settings = match cf.get_worker_settings(&acc.id, &script_name).await {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let Some(parsed) = parse_skali_worker_settings(&settings) else {
+                continue;
+            };
+
+            let deployments = cf
+                .list_deployments(&acc.id, &script_name)
+                .await
+                .unwrap_or_default();
+            let version_ids: Vec<String> = deployments
+                .into_iter()
+                .filter_map(|d| d.versions.into_iter().next().map(|v| v.version_id))
+                .collect();
+
+            let Some(mut item) = reconstruct_discovered_instance(
+                &acc.id,
+                &acc.name,
+                &script_name,
+                &parsed,
+                &worker_domains,
+                workers_subdomain.as_deref(),
+                &d1_names,
+                &version_ids,
+            ) else {
+                continue;
+            };
+
+            // Verify `/api/health` to confirm it is Skali and read live Web version
+            let health_url = format!("{}/api/health", item.base_url.trim_end_matches('/'));
+            if let Ok(resp) = health_http.get(&health_url).send().await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+            {
+                let data = val.get("data");
+                let is_skali = data
+                    .and_then(|d| d.get("service"))
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s == "skali");
+                if is_skali {
+                    item.verified_health = true;
+                    item.deployed_web_version = data
+                        .and_then(|d| d.get("version"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                }
+            }
+
+            // Enrich site_name / admin_email from D1 if missing or generic
+            if item.admin_email.is_empty()
+                || item.admin_email == "admin@example.com"
+                || item.site_name == item.script_name
+            {
+                if let Ok((d1_site, d1_admin)) = cf
+                    .read_d1_site_metadata(&acc.id, &item.d1_database_id)
+                    .await
+                {
+                    if let Some(sn) = d1_site {
+                        item.site_name = sn;
+                    }
+                    if let Some(ae) = d1_admin {
+                        item.admin_email = ae;
+                    }
+                }
+            }
+
+            discovered.push(item);
+        }
+    }
+
+    Ok(discovered)
+}
+
+/// Adopts an existing Cloudflare Skali instance into the local app config:
+/// reuses an existing working API key if provided (e.g. upgrading a manually-connected instance),
+/// otherwise creates a fresh device-labeled revocable API key in D1, and reconstructs full
+/// `CloudflareDeploymentMeta` so Update, Rollback, Open Admin, and Teardown work immediately.
+pub async fn adopt_skali_instance(
+    api_token: &str,
+    discovered: &DiscoveredSkaliInstance,
+    instance_name: Option<String>,
+    existing_api_key: Option<String>,
+    mut on_event: impl FnMut(DeployEvent),
+) -> Result<InstanceConfig> {
+    let cf = CloudflareApi::new(api_token)?;
+    let name = instance_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if discovered.site_name.trim().is_empty() {
+                discovered.script_name.clone()
+            } else {
+                discovered.site_name.clone()
+            }
+        });
+
+    on_event(DeployEvent::Step {
+        step: 1,
+        total: 2,
+        message: format!("Linking '{}' ({})…", name, discovered.base_url),
+    });
+
+    // Reuse an already-working API key if upgrading a manually-connected instance
+    let mut reusable_key: Option<String> = None;
+    if let Some(key) = existing_api_key.filter(|k| !k.trim().is_empty()) {
+        let probe_inst = InstanceConfig {
+            name: name.clone(),
+            base_url: discovered.base_url.clone(),
+            api_key: key.clone(),
+            cloudflare: None,
+        };
+        if let Ok(client) = crate::upload::SkaliClient::from_instance(&probe_inst)
+            && client.test_connection().await.is_ok()
+        {
+            on_event(DeployEvent::Log(
+                "Existing API key verified — keeping it without creating a duplicate".to_string(),
+            ));
+            reusable_key = Some(key);
+        }
+    }
+
+    let api_key = match reusable_key {
+        Some(k) => k,
+        None => {
+            let label = device_api_key_label();
+            on_event(DeployEvent::Log(format!(
+                "Creating revocable API key '{label}' in D1 ({})…",
+                discovered.d1_database_name
+            )));
+            cf.create_device_api_key(
+                &discovered.account_id,
+                &discovered.d1_database_id,
+                &discovered.admin_email,
+                &label,
+            )
+            .await?
+        }
+    };
+
+    on_event(DeployEvent::Step {
+        step: 2,
+        total: 2,
+        message: "Rebuilding Cloudflare deployment metadata…".to_string(),
+    });
+
+    let instance = InstanceConfig {
+        name,
+        base_url: discovered.base_url.clone(),
+        api_key,
+        cloudflare: Some(CloudflareDeploymentMeta {
+            account_id: discovered.account_id.clone(),
+            script_name: discovered.script_name.clone(),
+            d1_database_id: discovered.d1_database_id.clone(),
+            d1_database_name: discovered.d1_database_name.clone(),
+            r2_bucket_name: discovered.r2_bucket_name.clone(),
+            region: String::new(),
+            custom_domain: discovered.custom_domain.clone(),
+            admin_email: discovered.admin_email.clone(),
+            email_from: discovered.email_from.clone(),
+            site_name: discovered.site_name.clone(),
+            enable_email_binding: discovered.enable_email_binding,
+            deployed_web_version: discovered.deployed_web_version.clone(),
+            previous_web_version: None,
+            current_cf_version_id: discovered.current_cf_version_id.clone(),
+            previous_cf_version_id: discovered.previous_cf_version_id.clone(),
+        }),
+    };
+
+    on_event(DeployEvent::Log(format!(
+        "Recovered Worker '{}' (D1: {}, R2: {})",
+        discovered.script_name, discovered.d1_database_name, discovered.r2_bucket_name
+    )));
+
+    Ok(instance)
+}
+
+fn device_api_key_label() -> String {
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    match host {
+        Some(h) => {
+            let short: String = h.chars().take(40).collect();
+            format!("Skali App ({short})")
+        }
+        None => "Skali App (recovered)".to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
