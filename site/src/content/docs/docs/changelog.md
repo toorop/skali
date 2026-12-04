@@ -3,6 +3,25 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## v0.9.2 Public Beta (December 2026)
+
+- **Windows polish &amp; instant startup (desktop app)**:
+  - Zero flashing console windows on Windows: every child `ffmpeg`, `ffprobe`, and `yt-dlp` process now uses `CREATE_NO_WINDOW`.
+  - Instant app startup (&lt; 200 ms): FFmpeg, GPU hardware encoder probing (parallelized), and `yt-dlp` detection now run asynchronously in the background without freezing the UI or showing false missing-tool banners.
+  - Custom frameless dark titlebar on Windows (`—` / `□` / `×` integrated at the far right of the navigation bar, draggable header with double-click maximize, and 8-direction resize handles; native window decorations preserved on Linux and macOS).
+- **UI readability &amp; adjustable zoom**:
+  - Raised default typographic scale across all desktop views and enlarged default window dimensions (`1060 × 720`).
+  - Added persistent interface zoom (`90%`, `100%`, `110%`, `125%`, `140%`) in **Settings** plus `Ctrl +` / `Ctrl -` / `Ctrl 0` shortcuts.
+- **Managed FFmpeg &amp; `yt-dlp` settings + update checker**:
+  - Skali now resolves **custom path → Skali-managed binaries** (ignoring system `PATH` by default) for predictable cross-OS encoding capabilities and reliable version checks.
+  - Clear color-coded status badges, asynchronous **Re-detect** with explicit feedback, GitHub **Check for updates** (`BtbN/FFmpeg-Builds` &amp; `yt-dlp/yt-dlp`), and collapsed OS-aware custom path fields.
+- **Faster Cloudflare recovery &amp; active instance fix**:
+  - Updating a secondary instance no longer overwrites the active publishing instance.
+  - The **Connect existing site** panel automatically closes once all discovered instances are managed.
+  - Parallelized Cloudflare Worker discovery (`tokio::join!` + bounded concurrency + 5 s health timeout) for dramatically faster scans.
+- **Web Admin tag autocomplete**:
+  - Replaced the plain comma-separated tags text field in the video editor with an interactive pill-based `TagInput` featuring accent- and case-insensitive autocomplete from existing tags, full keyboard navigation, and free creation of new tags.
+
 ## v0.9.1 Public Beta (December 2026)
 
 - **1-click Cloudflare instance recovery &amp; adoption (new computer or Wrangler deploy)**:
