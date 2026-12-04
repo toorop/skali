@@ -20,8 +20,9 @@ use std::path::PathBuf;
 
 use skali_core::config::{AppConfig, InstanceConfig, Language};
 use skali_core::deploy::{
-    BundleSource, CfAccount, CfRegion, CfZone, CloudflareApi, DeployEvent, DeployNewParams,
-    detect_default_region,
+    BundleSource, CF_API_TOKEN_CREATE_URL, CfAccount, CfRegion, CfZone, CloudflareApi, DeployEvent,
+    DeployNewParams, DiscoveredSkaliInstance, detect_default_region, discover_skali_instances,
+    normalize_instance_url,
 };
 use skali_core::encode::{EncodePreset, HwAccelPreference};
 use skali_core::ffmpeg::{FfmpegBins, HwEncoder, detect_hw_encoders, locate_ffmpeg};
@@ -37,9 +38,10 @@ use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
 
 use crate::i18n::strings;
 use crate::worker::{
-    DeployStreamEvent, DestroyStreamEvent, FfmpegDownloadEvent, RollbackStreamEvent, WorkerEvent,
-    YtdlpDownloadEvent, deploy_new_stream, destroy_instance_stream, download_ffmpeg_stream,
-    download_ytdlp_stream, rollback_instance_stream, run_job_stream, update_instance_stream,
+    AdoptStreamEvent, DeployStreamEvent, DestroyStreamEvent, FfmpegDownloadEvent,
+    RollbackStreamEvent, WorkerEvent, YtdlpDownloadEvent, adopt_instance_stream, deploy_new_stream,
+    destroy_instance_stream, download_ffmpeg_stream, download_ytdlp_stream,
+    rollback_instance_stream, run_job_stream, update_instance_stream,
 };
 
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -216,12 +218,19 @@ struct App {
 
     // Instance manual form & mode
     inst_mode: Option<InstanceViewMode>,
+    inst_show_manual_connect: bool,
     inst_name: String,
     inst_url: String,
     inst_key: String,
     inst_feedback: Option<String>,
     inst_remove_target: Option<String>,
     inst_remove_confirm_input: String,
+
+    // Cloudflare recovery / adoption state
+    cf_recover_scanning: bool,
+    cf_recover_scanned: bool,
+    cf_recover_results: Vec<DiscoveredSkaliInstance>,
+    cf_recover_error: Option<String>,
 
     // Cloudflare deploy / update / rollback state
     cf_step: CfWizardStep,
@@ -282,6 +291,8 @@ enum Message {
     // Instances
     SetInstanceMode(InstanceViewMode),
     CloseInstancePanel,
+    ToggleManualConnect,
+    LinkManualInstanceToCloudflare,
     InstNameChanged(String),
     InstUrlChanged(String),
     InstKeyChanged(String),
@@ -330,6 +341,10 @@ enum Message {
     CfDeployEvent(DeployStreamEvent),
     CfRollbackEvent(RollbackStreamEvent),
     CfDestroyEvent(DestroyStreamEvent),
+    CfScanExisting,
+    CfExistingScanned(Result<Vec<DiscoveredSkaliInstance>, String>),
+    CfAdoptInstance(usize),
+    CfAdoptEvent(AdoptStreamEvent),
 
     // Settings / FFmpeg / yt-dlp
     SelectHwPref(HwAccelPreference),
@@ -441,12 +456,17 @@ impl App {
             yt_catalog: None,
             yt_selected_ids: HashSet::new(),
             inst_mode,
+            inst_show_manual_connect: false,
             inst_name: String::new(),
             inst_url: String::new(),
             inst_key: String::new(),
             inst_feedback: None,
             inst_remove_target: None,
             inst_remove_confirm_input: String::new(),
+            cf_recover_scanning: false,
+            cf_recover_scanned: false,
+            cf_recover_results: Vec::new(),
+            cf_recover_error: None,
             cf_step,
             cf_token_input,
             cf_verifying: false,
@@ -916,10 +936,29 @@ impl App {
                 {
                     return Task::done(Message::CfVerifyToken);
                 }
+                if mode == InstanceViewMode::Connect
+                    && !self.cf_token_input.trim().is_empty()
+                    && !self.cf_recover_scanned
+                    && !self.cf_recover_scanning
+                {
+                    return Task::done(Message::CfScanExisting);
+                }
                 Task::none()
             }
             Message::CloseInstancePanel => {
                 self.inst_mode = None;
+                Task::none()
+            }
+            Message::ToggleManualConnect => {
+                self.inst_show_manual_connect = !self.inst_show_manual_connect;
+                Task::none()
+            }
+            Message::LinkManualInstanceToCloudflare => {
+                self.inst_mode = Some(InstanceViewMode::Connect);
+                self.inst_show_manual_connect = false;
+                if !self.cf_token_input.trim().is_empty() && !self.cf_recover_scanning {
+                    return Task::done(Message::CfScanExisting);
+                }
                 Task::none()
             }
             Message::InstNameChanged(v) => {
@@ -1642,6 +1681,133 @@ impl App {
                 }
                 Task::none()
             }
+            Message::CfScanExisting => {
+                let token = self.cf_token_input.trim().to_string();
+                if token.is_empty() || self.cf_recover_scanning {
+                    return Task::none();
+                }
+                self.cf_recover_scanning = true;
+                self.cf_recover_error = None;
+                Task::perform(
+                    async move {
+                        discover_skali_instances(&token)
+                            .await
+                            .map_err(|e| sanitize_diagnostics(&e.to_string()))
+                    },
+                    Message::CfExistingScanned,
+                )
+            }
+            Message::CfExistingScanned(res) => {
+                self.cf_recover_scanning = false;
+                match res {
+                    Ok(found) => {
+                        self.cf_recover_scanned = true;
+                        self.cf_recover_results = found;
+                        self.cf_recover_error = None;
+                        let token = self.cf_token_input.trim().to_string();
+                        if !token.is_empty() {
+                            self.config.cloudflare_api_token = Some(token);
+                            let _ = self.config.save();
+                        }
+                    }
+                    Err(err) => {
+                        self.cf_recover_error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::CfAdoptInstance(idx) => {
+                if self.cf_deploying {
+                    return Task::none();
+                }
+                let Some(discovered) = self.cf_recover_results.get(idx).cloned() else {
+                    return Task::none();
+                };
+                let token = if !self.cf_token_input.trim().is_empty() {
+                    self.cf_token_input.trim().to_string()
+                } else if let Some(saved) = self.config.cloudflare_api_token.clone() {
+                    saved
+                } else {
+                    return Task::none();
+                };
+
+                let target_norm = normalize_instance_url(&discovered.base_url);
+                let existing = self.config.instances.iter().find(|i| {
+                    normalize_instance_url(&i.base_url) == target_norm
+                        || i.cloudflare.as_ref().is_some_and(|c| {
+                            c.account_id == discovered.account_id
+                                && c.script_name == discovered.script_name
+                        })
+                });
+                let existing_name = existing.map(|e| e.name.clone());
+                let existing_key = existing.map(|e| e.api_key.clone());
+
+                self.cf_deploying = true;
+                self.cf_deploy_error = None;
+                self.cf_deploy_progress = 0.2;
+                self.cf_deploy_step = format!("Recovering {}…", discovered.site_name);
+                self.cf_deploy_logs.clear();
+                self.cf_deploy_logs_copied = false;
+                Task::run(
+                    adopt_instance_stream(token, discovered, existing_name, existing_key),
+                    Message::CfAdoptEvent,
+                )
+            }
+            Message::CfAdoptEvent(ev) => match ev {
+                AdoptStreamEvent::Progress(DeployEvent::Step {
+                    step,
+                    total,
+                    message,
+                }) => {
+                    self.cf_deploy_progress = (step as f32 / total.max(1) as f32).min(0.95);
+                    let line = format!("[{step}/{total}] {message}");
+                    self.cf_deploy_step = line.clone();
+                    logging::push_diagnostic_line(&line);
+                    self.cf_deploy_logs.push(line);
+                    Task::none()
+                }
+                AdoptStreamEvent::Progress(DeployEvent::Log(line)) => {
+                    let clean = sanitize_diagnostics(&line).trim().to_string();
+                    logging::push_diagnostic_line(&clean);
+                    self.cf_deploy_logs.push(clean);
+                    Task::none()
+                }
+                AdoptStreamEvent::Done(res) => {
+                    self.cf_deploying = false;
+                    match res {
+                        Ok(adopted) => {
+                            self.cf_deploy_progress = 1.0;
+                            let name = adopted.name.clone();
+                            let url = adopted.base_url.clone();
+                            if let Some(ver) = adopted
+                                .cloudflare
+                                .as_ref()
+                                .and_then(|c| c.deployed_web_version.clone())
+                            {
+                                self.instance_web_versions.insert(name.clone(), ver);
+                            }
+                            if !self.cf_token_input.trim().is_empty() {
+                                self.config.cloudflare_api_token =
+                                    Some(self.cf_token_input.trim().to_string());
+                            }
+                            self.config.upsert_instance(*adopted);
+                            if self.config.active_instance.is_none() {
+                                self.config.active_instance = Some(name.clone());
+                            }
+                            let _ = self.config.save();
+                            self.cf_deploy_step = format!("Linked '{name}' ({url})");
+                            self.inst_feedback = Some(format!("✓ {name} ({url})"));
+                        }
+                        Err(err) => {
+                            let clean = sanitize_diagnostics(&err).trim().to_string();
+                            logging::push_diagnostic_line(&format!("ADOPT ERROR: {clean}"));
+                            self.cf_deploy_logs.push(format!("ERROR: {clean}"));
+                            self.cf_deploy_error = Some(clean);
+                        }
+                    }
+                    Task::none()
+                }
+            },
 
             // Settings
             Message::SelectHwPref(pref) => {
@@ -2779,51 +2945,233 @@ impl App {
 
         let setup_panel: Option<Element<'_, Message>> = match self.inst_mode {
             None => None,
-            Some(InstanceViewMode::Connect) => Some(
-                container(
-                    column![
-                        row![
-                            text(s.inst_mode_connect)
-                                .size(14)
-                                .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                            Space::new().width(Length::Fill),
-                            button(text("✕").size(11))
-                                .on_press(Message::CloseInstancePanel)
-                                .padding([3, 8])
-                                .style(secondary_btn),
-                        ]
-                        .align_y(Alignment::Center),
-                        text_input(s.instance_name, &self.inst_name)
-                            .on_input(Message::InstNameChanged)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(clean_input),
-                        text_input(s.instance_url, &self.inst_url)
-                            .on_input(Message::InstUrlChanged)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(clean_input),
-                        text_input(s.instance_key, &self.inst_key)
-                            .on_input(Message::InstKeyChanged)
+            Some(InstanceViewMode::Connect) => {
+                let mut connect_col = column![
+                    row![
+                        text(s.inst_mode_connect)
+                            .size(14)
+                            .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                        Space::new().width(Length::Fill),
+                        button(text("✕").size(11))
+                            .on_press(Message::CloseInstancePanel)
+                            .padding([3, 8])
+                            .style(secondary_btn),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(s.cf_recover_title)
+                        .size(12)
+                        .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                    text(s.cf_recover_hint)
+                        .size(11)
+                        .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                    row![
+                        button(text(s.cf_create_token).size(12))
+                            .on_press(Message::OpenUrl(CF_API_TOKEN_CREATE_URL.to_string()))
+                            .padding([7, 12])
+                            .style(secondary_btn),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        text_input(s.cf_token_placeholder, &self.cf_token_input)
+                            .on_input(Message::CfTokenChanged)
+                            .on_submit(Message::CfScanExisting)
                             .secure(true)
                             .size(12)
                             .padding([8, 10])
                             .style(clean_input),
-                        row![
-                            button(text(s.save_instance).size(12))
-                                .on_press(Message::SaveInstance)
-                                .padding([7, 14])
-                                .style(primary_btn),
-                        ]
-                        .align_y(Alignment::Center),
+                        button(
+                            text(if self.cf_recover_scanning {
+                                s.cf_recover_scanning
+                            } else {
+                                s.cf_recover_scan_btn
+                            })
+                            .size(12)
+                        )
+                        .on_press_maybe(
+                            (!self.cf_recover_scanning && !self.cf_token_input.trim().is_empty())
+                                .then_some(Message::CfScanExisting)
+                        )
+                        .padding([8, 14])
+                        .style(primary_btn),
                     ]
-                    .spacing(10),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(10);
+
+                if let Some(err) = &self.cf_recover_error {
+                    connect_col = connect_col.push(
+                        text(err)
+                            .size(11)
+                            .color(Color::from_rgb8(0xF8, 0x71, 0x71)),
+                    );
+                }
+
+                if self.cf_recover_scanned {
+                    if self.cf_recover_results.is_empty() {
+                        connect_col = connect_col.push(
+                            text(s.cf_recover_none_found)
+                                .size(11)
+                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                        );
+                    } else {
+                        let mut results_col = column![].spacing(6);
+                        for (idx, item) in self.cf_recover_results.iter().enumerate() {
+                            let target_norm = normalize_instance_url(&item.base_url);
+                            let existing_match = self.config.instances.iter().find(|i| {
+                                normalize_instance_url(&i.base_url) == target_norm
+                                    || i.cloudflare.as_ref().is_some_and(|c| {
+                                        c.account_id == item.account_id
+                                            && c.script_name == item.script_name
+                                    })
+                            });
+                            let already_managed =
+                                existing_match.is_some_and(|e| e.cloudflare.is_some());
+                            let is_manual_upgrade =
+                                existing_match.is_some_and(|e| e.cloudflare.is_none());
+
+                            let ver_suffix = item
+                                .deployed_web_version
+                                .as_deref()
+                                .map(|v| format!(" · v{v}"))
+                                .unwrap_or_default();
+                            let details = format!(
+                                "{} · Worker: {} · D1: {} · R2: {}{}",
+                                item.base_url,
+                                item.script_name,
+                                item.d1_database_name,
+                                item.r2_bucket_name,
+                                ver_suffix
+                            );
+
+                            let action_el: Element<'_, Message> = if already_managed {
+                                container(
+                                    text(s.cf_recover_already_managed)
+                                        .size(11)
+                                        .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
+                                )
+                                .padding([4, 10])
+                                .style(|_| container::Style {
+                                    background: Some(Background::Color(Color::from_rgb8(
+                                        0x12, 0x2B, 0x22,
+                                    ))),
+                                    border: Border {
+                                        color: Color::from_rgb8(0x1E, 0x4D, 0x3B),
+                                        width: 1.0,
+                                        radius: 99.0.into(),
+                                    },
+                                    ..Default::default()
+                                })
+                                .into()
+                            } else {
+                                let label = if is_manual_upgrade {
+                                    s.cf_recover_link_btn
+                                } else {
+                                    s.cf_recover_adopt_btn
+                                };
+                                button(text(label).size(11))
+                                    .on_press_maybe(
+                                        (!self.cf_deploying)
+                                            .then_some(Message::CfAdoptInstance(idx)),
+                                    )
+                                    .padding([6, 12])
+                                    .style(primary_btn)
+                                    .into()
+                            };
+
+                            results_col = results_col.push(
+                                container(
+                                    row![
+                                        column![
+                                            text(&item.site_name)
+                                                .size(12)
+                                                .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
+                                            text(details)
+                                                .size(10)
+                                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                        ]
+                                        .spacing(3),
+                                        Space::new().width(Length::Fill),
+                                        action_el,
+                                    ]
+                                    .spacing(10)
+                                    .align_y(Alignment::Center),
+                                )
+                                .padding([10, 12])
+                                .width(Length::Fill)
+                                .style(|_| container::Style {
+                                    background: Some(Background::Color(Color::from_rgb8(
+                                        0x0E, 0x10, 0x15,
+                                    ))),
+                                    border: Border {
+                                        color: Color::from_rgb8(0x23, 0x27, 0x33),
+                                        width: 1.0,
+                                        radius: 6.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+                        connect_col = connect_col.push(results_col);
+                    }
+                }
+
+                connect_col = connect_col
+                    .push(rule::horizontal(1))
+                    .push(
+                        button(
+                            text(if self.inst_show_manual_connect {
+                                s.inst_manual_hide
+                            } else {
+                                s.inst_manual_show
+                            })
+                            .size(11),
+                        )
+                        .on_press(Message::ToggleManualConnect)
+                        .padding([4, 8])
+                        .style(secondary_btn),
+                    );
+
+                if self.inst_show_manual_connect {
+                    connect_col = connect_col.push(
+                        column![
+                            text_input(s.instance_name, &self.inst_name)
+                                .on_input(Message::InstNameChanged)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(clean_input),
+                            text_input(s.instance_url, &self.inst_url)
+                                .on_input(Message::InstUrlChanged)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(clean_input),
+                            text_input(s.instance_key, &self.inst_key)
+                                .on_input(Message::InstKeyChanged)
+                                .secure(true)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(clean_input),
+                            row![
+                                button(text(s.save_instance).size(12))
+                                    .on_press(Message::SaveInstance)
+                                    .padding([7, 14])
+                                    .style(primary_btn),
+                            ]
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(8),
+                    );
+                }
+
+                Some(
+                    container(connect_col)
+                        .padding(16)
+                        .width(Length::Fill)
+                        .style(surface_box)
+                        .into(),
                 )
-                .padding(16)
-                .width(Length::Fill)
-                .style(surface_box)
-                .into(),
-            ),
+            }
 
             Some(InstanceViewMode::Deploy) => {
                 let mut cf_col = column![].spacing(10);
@@ -2937,8 +3285,7 @@ impl App {
                             .push(
                                 button(text(s.cf_create_token).size(12))
                                     .on_press(Message::OpenUrl(
-                                        "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Skali"
-                                            .to_string()
+                                        CF_API_TOKEN_CREATE_URL.to_string()
                                     ))
                                     .padding([8, 14])
                                     .style(primary_btn),
@@ -3528,6 +3875,17 @@ impl App {
                         tooltip::Position::Bottom,
                     ));
                 }
+            } else {
+                actions = actions.push(with_tip(
+                    button(text(s.cf_link_card_btn).size(11))
+                        .on_press_maybe(
+                            (!self.cf_deploying).then_some(Message::LinkManualInstanceToCloudflare),
+                        )
+                        .padding([5, 10])
+                        .style(secondary_btn),
+                    s.cf_link_card_tip,
+                    tooltip::Position::Bottom,
+                ));
             }
 
             if !is_active {

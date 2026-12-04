@@ -141,6 +141,20 @@ pub struct Strings {
     pub remove_cf_type_name: &'static str,
     pub remove_cf_confirm_btn: &'static str,
     pub cancel_btn: &'static str,
+
+    // Cloudflare instance recovery / adoption
+    pub cf_recover_title: &'static str,
+    pub cf_recover_hint: &'static str,
+    pub cf_recover_scan_btn: &'static str,
+    pub cf_recover_scanning: &'static str,
+    pub cf_recover_none_found: &'static str,
+    pub cf_recover_adopt_btn: &'static str,
+    pub cf_recover_link_btn: &'static str,
+    pub cf_recover_already_managed: &'static str,
+    pub cf_link_card_btn: &'static str,
+    pub cf_link_card_tip: &'static str,
+    pub inst_manual_show: &'static str,
+    pub inst_manual_hide: &'static str,
 }
 
 pub fn strings(lang: Language) -> Strings {
@@ -284,6 +298,19 @@ pub fn strings(lang: Language) -> Strings {
             remove_cf_type_name: "Tapez le nom exact du site pour confirmer :",
             remove_cf_confirm_btn: "Supprimer sur Cloudflare + de l'app",
             cancel_btn: "Annuler",
+
+            cf_recover_title: "Retrouver via Cloudflare (recommandé — gestion complète)",
+            cf_recover_hint: "Collez votre jeton API Cloudflare pour détecter automatiquement vos sites Skali (déployés en 1 clic ou via Wrangler) et retrouver la publication, les mises à jour et le rollback.",
+            cf_recover_scan_btn: "Rechercher mes sites Skali",
+            cf_recover_scanning: "Recherche en cours…",
+            cf_recover_none_found: "Aucun Worker Skali trouvé sur ce compte Cloudflare.",
+            cf_recover_adopt_btn: "Reprendre la gestion",
+            cf_recover_link_btn: "Lier à Cloudflare",
+            cf_recover_already_managed: "Déjà géré",
+            cf_link_card_btn: "Gérer via Cloudflare",
+            cf_link_card_tip: "Retrouve ce site sur Cloudflare pour activer les mises à jour 1 clic, le rollback et la suppression",
+            inst_manual_show: "▸ Connexion manuelle (URL + clé API — publication seule)",
+            inst_manual_hide: "▾ Masquer la connexion manuelle",
         },
         Language::En => Strings {
             tab_publish: "Publish",
@@ -424,6 +451,19 @@ pub fn strings(lang: Language) -> Strings {
             remove_cf_type_name: "Type the exact site name to confirm:",
             remove_cf_confirm_btn: "Delete from Cloudflare + app",
             cancel_btn: "Cancel",
+
+            cf_recover_title: "Recover via Cloudflare (recommended — full management)",
+            cf_recover_hint: "Paste your Cloudflare API token to automatically find your Skali site(s) (1-click or Wrangler deployed) and restore publishing, 1-click updates, and rollback.",
+            cf_recover_scan_btn: "Find my Skali sites",
+            cf_recover_scanning: "Scanning Cloudflare…",
+            cf_recover_none_found: "No Skali Workers found on this Cloudflare account.",
+            cf_recover_adopt_btn: "Recover & manage",
+            cf_recover_link_btn: "Link to Cloudflare",
+            cf_recover_already_managed: "Already managed",
+            cf_link_card_btn: "Link Cloudflare",
+            cf_link_card_tip: "Find this site on Cloudflare to enable 1-click updates, rollback, and teardown",
+            inst_manual_show: "▸ Manual connection (URL + API key — publishing only)",
+            inst_manual_hide: "▾ Hide manual connection",
         },
     }
 }
