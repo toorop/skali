@@ -148,6 +148,7 @@ export function VideoPage() {
         spriteVttUrl={playback.spriteVttUrl}
         chapters={video.chapters}
         initialPositionSec={initialPos}
+        durationSec={video.durationSec}
         autoPlay
         seekRequestSec={seekReq}
         onProgressSave={handleProgressSave}

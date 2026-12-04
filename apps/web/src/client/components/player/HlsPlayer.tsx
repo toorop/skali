@@ -41,6 +41,7 @@ interface HlsPlayerProps {
   spriteVttUrl?: string | null;
   chapters?: VideoChapter[];
   initialPositionSec?: number;
+  durationSec?: number;
   autoPlay?: boolean;
   muted?: boolean;
   embed?: boolean;
@@ -62,6 +63,7 @@ export function HlsPlayer({
   spriteVttUrl,
   chapters = [],
   initialPositionSec = 0,
+  durationSec = 0,
   autoPlay = false,
   muted: initialMuted = false,
   embed = false,
@@ -73,6 +75,7 @@ export function HlsPlayer({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const hlsLoadStartedRef = useRef(false);
   const barRef = useRef<HTMLDivElement>(null);
   const hideControlsTimer = useRef<number | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -88,8 +91,12 @@ export function HlsPlayer({
   const [muted, setMuted] = useState(initialMuted);
   const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(durationSec > 0 ? durationSec : 0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
+
+  useEffect(() => {
+    setDuration(durationSec > 0 ? durationSec : 0);
+  }, [durationSec, videoId]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -154,11 +161,13 @@ export function HlsPlayer({
     if (!preferNativeIosHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
+        autoStartLoad: autoPlay,
         backBufferLength: 60,
         capLevelToPlayerSize: true,
         startPosition: initialPositionSec > 2 ? initialPositionSec : -1,
       });
       hlsRef.current = hls;
+      hlsLoadStartedRef.current = autoPlay;
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
         const opts: QualityOption[] = [
@@ -190,6 +199,7 @@ export function HlsPlayer({
       return () => {
         hls.destroy();
         hlsRef.current = null;
+        hlsLoadStartedRef.current = false;
       };
     }
 
@@ -420,6 +430,22 @@ export function HlsPlayer({
     video.webkitShowPlaybackTargetPicker();
   }, [masterUrl]);
 
+  const ensureHlsLoaded = useCallback(
+    (startAt?: number) => {
+      if (hlsRef.current && !hlsLoadStartedRef.current) {
+        hlsLoadStartedRef.current = true;
+        const target =
+          typeof startAt === 'number'
+            ? startAt
+            : initialPositionSec > 2
+              ? initialPositionSec
+              : -1;
+        hlsRef.current.startLoad(target);
+      }
+    },
+    [initialPositionSec],
+  );
+
   // External seek requests (e.g. clicking a chapter in the list below)
   useEffect(() => {
     if (seekRequestSec === null) return;
@@ -430,10 +456,11 @@ export function HlsPlayer({
       return;
     }
     if (videoRef.current) {
+      ensureHlsLoaded(seekRequestSec);
       videoRef.current.currentTime = seekRequestSec;
       void videoRef.current.play().catch(() => {});
     }
-  }, [seekRequestSec, castConnected]);
+  }, [seekRequestSec, castConnected, ensureHlsLoaded]);
 
   // Periodic watch progress persistence
   useEffect(() => {
@@ -521,11 +548,12 @@ export function HlsPlayer({
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
+      ensureHlsLoaded();
       void v.play().catch(() => {});
     } else {
       v.pause();
     }
-  }, [castConnected]);
+  }, [castConnected, ensureHlsLoaded]);
 
   const toggleMute = useCallback(() => {
     if (castConnected && remoteCtrlRef.current) {
@@ -677,8 +705,9 @@ export function HlsPlayer({
     }
     const v = videoRef.current;
     if (!v) return;
+    ensureHlsLoaded(targetSec);
     v.currentTime = targetSec;
-    setCurrentTime(v.currentTime);
+    setCurrentTime(targetSec);
   };
 
   const activeSpriteCue =
@@ -723,13 +752,17 @@ export function HlsPlayer({
       <video
         ref={videoRef}
         poster={posterUrl || undefined}
+        preload={autoPlay ? 'auto' : 'none'}
         muted={muted}
         playsInline
         disableRemotePlayback={false}
         {...{ 'x-webkit-airplay': 'allow', airplay: 'allow' }}
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          ensureHlsLoaded();
+          setPlaying(true);
+        }}
         onPause={() => {
           setPlaying(false);
           setControlsVisible(true);
