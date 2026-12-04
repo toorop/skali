@@ -8,27 +8,32 @@ mod logging;
 mod worker;
 
 use iced::widget::{
-    Space, button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable,
-    svg, text, text_input, tooltip,
+    Space, button, checkbox, column, container, mouse_area, pick_list, progress_bar, row, rule,
+    scrollable, svg, text, text_input, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, clipboard,
-    keyboard, window,
+    keyboard, mouse, window,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use skali_core::config::{AppConfig, InstanceConfig, Language};
+use skali_core::config::{AppConfig, InstanceConfig, Language, clamp_ui_scale};
 use skali_core::deploy::{
     BundleSource, CF_API_TOKEN_CREATE_URL, CfAccount, CfRegion, CfZone, CloudflareApi, DeployEvent,
     DeployNewParams, DiscoveredSkaliInstance, detect_default_region, discover_skali_instances,
     normalize_instance_url,
 };
 use skali_core::encode::{EncodePreset, HwAccelPreference};
-use skali_core::ffmpeg::{FfmpegBins, HwEncoder, detect_hw_encoders, locate_ffmpeg};
+use skali_core::ffmpeg::{
+    FfmpegBins, FfmpegSource, FfmpegUpdateInfo, HwEncoder, check_ffmpeg_update, detect_hw_encoders,
+    locate_ffmpeg,
+};
 use skali_core::import::{
     ImportMetadata, YoutubeCatalog, YoutubeCookieSource, YoutubeHistory, YoutubeJobSource,
-    YtdlpBin, fetch_youtube_catalog, locate_ytdlp,
+    YtdlpBin, YtdlpSource, YtdlpUpdateInfo, check_ytdlp_update, fetch_youtube_catalog,
+    locate_ytdlp,
 };
 use skali_core::updates::{
     APP_VERSION, DiagnosticReportInput, LatestReleaseInfo, build_github_bug_report_url,
@@ -46,6 +51,13 @@ use crate::worker::{
 
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const NAVBAR_LOGO_SVG: &[u8] = include_bytes!("../assets/skali-mark.svg");
+const UI_SCALE_PRESETS: &[f32] = &[0.9, 1.0, 1.1, 1.25, 1.4];
+const USE_CUSTOM_TITLEBAR: bool = cfg!(target_os = "windows");
+
+const WIN_MIN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><line x1="1.5" y1="6" x2="10.5" y2="6" stroke="#C7CCD6" stroke-width="1.2" stroke-linecap="round"/></svg>"##;
+const WIN_MAX_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1" fill="none" stroke="#C7CCD6" stroke-width="1.2"/></svg>"##;
+const WIN_RESTORE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2" y="3.8" width="6.2" height="6.2" rx="0.8" fill="none" stroke="#C7CCD6" stroke-width="1.15"/><path d="M4.2 3.8V2.5a0.7 0.7 0 0 1 0.7-0.7h4.6a0.7 0.7 0 0 1 0.7 0.7v4.6a0.7 0.7 0 0 1-0.7 0.7H8.2" fill="none" stroke="#C7CCD6" stroke-width="1.15"/></svg>"##;
+const WIN_CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.2 2.2l7.6 7.6M9.8 2.2l-7.6 7.6" stroke="#E5E7EB" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
 pub fn main() -> iced::Result {
     let initial_cfg = AppConfig::load().unwrap_or_default();
@@ -57,20 +69,29 @@ pub fn main() -> iced::Result {
 
     let window_icon = window::icon::from_file_data(WINDOW_ICON_PNG, None).ok();
 
+    #[allow(unused_mut)]
+    let mut win_settings = window::Settings {
+        size: iced::Size::new(1060.0, 720.0),
+        min_size: Some(iced::Size::new(760.0, 540.0)),
+        decorations: !USE_CUSTOM_TITLEBAR,
+        icon: window_icon,
+        ..Default::default()
+    };
+    #[cfg(target_os = "windows")]
+    {
+        win_settings.platform_specific.undecorated_shadow = true;
+    }
+
     iced::application(App::boot, App::update, App::view)
         .title(App::title)
         .theme(App::theme)
+        .scale_factor(App::scale_factor)
         .subscription(App::subscription)
         .settings(iced::Settings {
-            default_text_size: iced::Pixels(13.0),
+            default_text_size: iced::Pixels(15.0),
             ..Default::default()
         })
-        .window(window::Settings {
-            size: iced::Size::new(960.0, 660.0),
-            min_size: Some(iced::Size::new(680.0, 500.0)),
-            icon: window_icon,
-            ..Default::default()
-        })
+        .window(win_settings)
         .run()
 }
 
@@ -188,6 +209,10 @@ struct App {
     running_job_handle: Option<iced::task::Handle>,
     hovering_file: bool,
 
+    // Frameless window state (Windows custom titlebar)
+    window_maximized: bool,
+    last_titlebar_click: Option<Instant>,
+
     // Updates & bug report
     latest_release: Option<LatestReleaseInfo>,
     instance_web_versions: HashMap<String, String>,
@@ -199,13 +224,23 @@ struct App {
     // FFmpeg & yt-dlp state
     ffmpeg_bins: Option<FfmpegBins>,
     hw_encoders: Vec<HwEncoder>,
+    ffmpeg_detecting: bool,
     ffmpeg_downloading: bool,
     ffmpeg_download_status: String,
+    ffmpeg_detect_feedback: Option<(bool, String)>,
+    ffmpeg_checking_update: bool,
+    ffmpeg_update_info: Option<Result<FfmpegUpdateInfo, String>>,
+    show_custom_ffmpeg: bool,
     custom_ffmpeg_input: String,
 
     ytdlp_bin: Option<YtdlpBin>,
+    ytdlp_detecting: bool,
     ytdlp_downloading: bool,
     ytdlp_download_status: String,
+    ytdlp_detect_feedback: Option<(bool, String)>,
+    ytdlp_checking_update: bool,
+    ytdlp_update_info: Option<Result<YtdlpUpdateInfo, String>>,
+    show_custom_ytdlp: bool,
     custom_ytdlp_input: String,
 
     // YouTube import state
@@ -251,6 +286,7 @@ struct App {
     cf_script_name_edited: bool,
     cf_local_bundle_input: String,
     cf_deploying: bool,
+    cf_op_is_update: bool,
     cf_deploy_step: String,
     cf_deploy_progress: f32,
     cf_deploy_logs: Vec<String>,
@@ -271,6 +307,13 @@ struct CfDiscoveryPayload {
 enum Message {
     SwitchTab(Tab),
     ToggleLanguage,
+    WindowTitlebarPress,
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowClose,
+    WindowDragResize(window::Direction),
+    WindowResized,
+    WindowMaximizedState(bool),
     PickFiles,
     FilesPicked(Vec<PathBuf>),
     FileHovered,
@@ -351,13 +394,26 @@ enum Message {
     CustomFfmpegChanged(String),
     CustomYtdlpChanged(String),
     SaveSettings,
+    ToggleCustomFfmpeg,
+    ToggleCustomYtdlp,
     RedetectFfmpeg,
+    FfmpegDetected(Option<FfmpegBins>, Vec<HwEncoder>, bool),
+    HwEncodersDetected(Vec<HwEncoder>),
+    CheckFfmpegUpdate,
+    FfmpegUpdateChecked(Result<FfmpegUpdateInfo, String>),
     StartFfmpegDownload,
     FfmpegDownload(FfmpegDownloadEvent),
     RedetectYtdlp,
+    YtdlpDetected(Option<YtdlpBin>, bool),
+    CheckYtdlpUpdate,
+    YtdlpUpdateChecked(Result<YtdlpUpdateInfo, String>),
     StartYtdlpDownload,
     YtdlpDownload(YtdlpDownloadEvent),
     ToggleDebugLog(bool),
+    SetUiScale(f32),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     OpenLogsFolder,
     ClearLogFile,
 
@@ -396,22 +452,17 @@ impl App {
         if queue_dirty {
             let _ = queue.save();
         }
-        let ffmpeg_bins = locate_ffmpeg(&config);
-        let hw_encoders = ffmpeg_bins
-            .as_ref()
-            .map(detect_hw_encoders)
-            .unwrap_or_else(|| vec![HwEncoder::Cpu]);
         let custom_ffmpeg_input = config
             .custom_ffmpeg_path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let ytdlp_bin = locate_ytdlp(&config);
         let custom_ytdlp_input = config
             .custom_ytdlp_path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let startup_config = config.clone();
 
         let cf_token_input = config.cloudflare_api_token.clone().unwrap_or_default();
         let cf_step = if cf_token_input.trim().is_empty() {
@@ -434,20 +485,32 @@ impl App {
             running_job_id: None,
             running_job_handle: None,
             hovering_file: false,
+            window_maximized: false,
+            last_titlebar_click: None,
             latest_release: None,
             instance_web_versions: HashMap::new(),
             update_banner_dismissed: false,
             checking_updates: true,
             show_bug_report: false,
             bug_copied: false,
-            ffmpeg_bins,
-            hw_encoders,
+            ffmpeg_bins: None,
+            hw_encoders: vec![HwEncoder::Cpu],
+            ffmpeg_detecting: true,
             ffmpeg_downloading: false,
             ffmpeg_download_status: String::new(),
+            ffmpeg_detect_feedback: None,
+            ffmpeg_checking_update: false,
+            ffmpeg_update_info: None,
+            show_custom_ffmpeg: !custom_ffmpeg_input.is_empty(),
             custom_ffmpeg_input,
-            ytdlp_bin,
+            ytdlp_bin: None,
+            ytdlp_detecting: true,
             ytdlp_downloading: false,
             ytdlp_download_status: String::new(),
+            ytdlp_detect_feedback: None,
+            ytdlp_checking_update: false,
+            ytdlp_update_info: None,
+            show_custom_ytdlp: !custom_ytdlp_input.is_empty(),
             custom_ytdlp_input,
             yt_url_input: String::new(),
             yt_cookie_opt: BrowserCookieOption::None,
@@ -485,6 +548,7 @@ impl App {
             cf_script_name_edited: false,
             cf_local_bundle_input: std::env::var("SKALI_WEB_BUNDLE").unwrap_or_default(),
             cf_deploying: false,
+            cf_op_is_update: false,
             cf_deploy_step: String::new(),
             cf_deploy_progress: 0.0,
             cf_deploy_logs: Vec::new(),
@@ -503,10 +567,14 @@ impl App {
             app.enqueue_paths(cli_files);
         }
 
-        let mut startup_tasks = vec![Task::perform(
-            async { fetch_latest_release().await.map_err(|e| e.to_string()) },
-            Message::LatestReleaseLoaded,
-        )];
+        let mut startup_tasks = vec![
+            detect_ffmpeg_task(startup_config.clone(), false),
+            detect_ytdlp_task(startup_config, false),
+            Task::perform(
+                async { fetch_latest_release().await.map_err(|e| e.to_string()) },
+                Message::LatestReleaseLoaded,
+            ),
+        ];
         if let Some(inst) = active_inst_for_health {
             let inst_name = inst.name.clone();
             startup_tasks.push(Task::perform(
@@ -530,6 +598,10 @@ impl App {
         "Skali".to_string()
     }
 
+    fn scale_factor(&self) -> f32 {
+        clamp_ui_scale(self.config.ui_scale)
+    }
+
     fn theme(&self) -> Theme {
         Theme::custom(
             "Skali Cinema".to_string(),
@@ -549,6 +621,23 @@ impl App {
             window::Event::FileHovered(_) => Some(Message::FileHovered),
             window::Event::FilesHoveredLeft => Some(Message::FileHoverLeft),
             window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
+            window::Event::Resized(_) if USE_CUSTOM_TITLEBAR => Some(Message::WindowResized),
+            _ => None,
+        });
+
+        let zoom_sub = keyboard::listen().filter_map(|event| match event {
+            keyboard::Event::KeyPressed { key, modifiers, .. } if modifiers.command() => {
+                match key {
+                    keyboard::Key::Character(ref c) if c == "+" || c == "=" => {
+                        Some(Message::ZoomIn)
+                    }
+                    keyboard::Key::Character(ref c) if c == "-" || c == "_" => {
+                        Some(Message::ZoomOut)
+                    }
+                    keyboard::Key::Character(ref c) if c == "0" => Some(Message::ZoomReset),
+                    _ => None,
+                }
+            }
             _ => None,
         });
 
@@ -569,7 +658,7 @@ impl App {
             Subscription::none()
         };
 
-        Subscription::batch([win_sub, key_sub])
+        Subscription::batch([win_sub, zoom_sub, key_sub])
     }
 
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>) {
@@ -662,6 +751,42 @@ impl App {
                     Language::En => Language::Fr,
                 };
                 let _ = self.config.save();
+                Task::none()
+            }
+            Message::WindowTitlebarPress => {
+                let now = Instant::now();
+                if self
+                    .last_titlebar_click
+                    .is_some_and(|prev| now.duration_since(prev) <= Duration::from_millis(350))
+                {
+                    self.last_titlebar_click = None;
+                    Task::batch([
+                        window::oldest().and_then(window::toggle_maximize),
+                        window::oldest()
+                            .and_then(window::is_maximized)
+                            .map(Message::WindowMaximizedState),
+                    ])
+                } else {
+                    self.last_titlebar_click = Some(now);
+                    window::oldest().and_then(window::drag)
+                }
+            }
+            Message::WindowMinimize => window::oldest().and_then(|id| window::minimize(id, true)),
+            Message::WindowToggleMaximize => Task::batch([
+                window::oldest().and_then(window::toggle_maximize),
+                window::oldest()
+                    .and_then(window::is_maximized)
+                    .map(Message::WindowMaximizedState),
+            ]),
+            Message::WindowClose => window::oldest().and_then(window::close),
+            Message::WindowDragResize(dir) => {
+                window::oldest().and_then(move |id| window::drag_resize(id, dir))
+            }
+            Message::WindowResized => window::oldest()
+                .and_then(window::is_maximized)
+                .map(Message::WindowMaximizedState),
+            Message::WindowMaximizedState(max) => {
+                self.window_maximized = max;
                 Task::none()
             }
             Message::PickFiles => Task::perform(
@@ -1406,6 +1531,7 @@ impl App {
                 let _ = self.config.save();
 
                 self.cf_deploying = true;
+                self.cf_op_is_update = false;
                 self.cf_deploy_error = None;
                 self.cf_deploy_progress = 0.05;
                 self.cf_deploy_step = "Starting Cloudflare deployment…".to_string();
@@ -1464,6 +1590,7 @@ impl App {
 
                 self.tab = Tab::Instances;
                 self.cf_deploying = true;
+                self.cf_op_is_update = true;
                 self.cf_deploy_error = None;
                 self.cf_deploy_progress = 0.1;
                 self.cf_deploy_step = format!("Updating {}…", inst.name);
@@ -1569,6 +1696,8 @@ impl App {
                     }
                     DeployStreamEvent::Done(res) => {
                         self.cf_deploying = false;
+                        let was_update = self.cf_op_is_update;
+                        self.cf_op_is_update = false;
                         match res {
                             Ok(deployed) => {
                                 self.cf_deploy_progress = 1.0;
@@ -1577,7 +1706,9 @@ impl App {
                                 self.instance_web_versions
                                     .insert(name.clone(), deployed.web_version.clone());
                                 self.config.upsert_instance(deployed.instance);
-                                self.config.active_instance = Some(name.clone());
+                                if !was_update || self.config.active_instance.is_none() {
+                                    self.config.active_instance = Some(name.clone());
+                                }
                                 let _ = self.config.save();
                                 let done_msg = format!(
                                     "Ready! Skali Web v{} live at {url}",
@@ -1797,6 +1928,21 @@ impl App {
                             let _ = self.config.save();
                             self.cf_deploy_step = format!("Linked '{name}' ({url})");
                             self.inst_feedback = Some(format!("✓ {name} ({url})"));
+                            if !self.cf_recover_results.is_empty()
+                                && self.cf_recover_results.iter().all(|item| {
+                                    let target_norm = normalize_instance_url(&item.base_url);
+                                    self.config.instances.iter().any(|i| {
+                                        i.cloudflare.is_some()
+                                            && (normalize_instance_url(&i.base_url) == target_norm
+                                                || i.cloudflare.as_ref().is_some_and(|c| {
+                                                    c.account_id == item.account_id
+                                                        && c.script_name == item.script_name
+                                                }))
+                                    })
+                                })
+                            {
+                                self.inst_mode = None;
+                            }
                         }
                         Err(err) => {
                             let clean = sanitize_diagnostics(&err).trim().to_string();
@@ -1837,22 +1983,68 @@ impl App {
                     Some(PathBuf::from(yt_trimmed))
                 };
                 let _ = self.config.save();
-                self.ffmpeg_bins = locate_ffmpeg(&self.config);
-                self.hw_encoders = self
-                    .ffmpeg_bins
-                    .as_ref()
-                    .map(detect_hw_encoders)
-                    .unwrap_or_else(|| vec![HwEncoder::Cpu]);
-                self.ytdlp_bin = locate_ytdlp(&self.config);
+                self.ffmpeg_detecting = true;
+                self.ffmpeg_detect_feedback = None;
+                self.ffmpeg_update_info = None;
+                self.ytdlp_detecting = true;
+                self.ytdlp_detect_feedback = None;
+                self.ytdlp_update_info = None;
+                Task::batch([
+                    detect_ffmpeg_task(self.config.clone(), true),
+                    detect_ytdlp_task(self.config.clone(), true),
+                ])
+            }
+            Message::ToggleCustomFfmpeg => {
+                self.show_custom_ffmpeg = !self.show_custom_ffmpeg;
+                Task::none()
+            }
+            Message::ToggleCustomYtdlp => {
+                self.show_custom_ytdlp = !self.show_custom_ytdlp;
                 Task::none()
             }
             Message::RedetectFfmpeg => {
-                self.ffmpeg_bins = locate_ffmpeg(&self.config);
-                self.hw_encoders = self
-                    .ffmpeg_bins
-                    .as_ref()
-                    .map(detect_hw_encoders)
-                    .unwrap_or_else(|| vec![HwEncoder::Cpu]);
+                if self.ffmpeg_detecting {
+                    return Task::none();
+                }
+                self.ffmpeg_detecting = true;
+                self.ffmpeg_detect_feedback = None;
+                self.ffmpeg_update_info = None;
+                detect_ffmpeg_task(self.config.clone(), true)
+            }
+            Message::FfmpegDetected(bins, hw, manual) => {
+                self.ffmpeg_detecting = false;
+                if manual {
+                    let s = strings(self.config.language);
+                    self.ffmpeg_detect_feedback = Some(match &bins {
+                        Some(b) => (true, format!("✓ {} : {}", s.bin_detected_ok, b.version)),
+                        None => (false, format!("✗ {}", s.bin_detected_missing)),
+                    });
+                }
+                self.ffmpeg_bins = bins;
+                self.hw_encoders = hw;
+                Task::none()
+            }
+            Message::HwEncodersDetected(hw) => {
+                self.hw_encoders = hw;
+                Task::none()
+            }
+            Message::CheckFfmpegUpdate => {
+                if self.ffmpeg_checking_update {
+                    return Task::none();
+                }
+                let Some(bins) = self.ffmpeg_bins.clone() else {
+                    return Task::none();
+                };
+                self.ffmpeg_checking_update = true;
+                self.ffmpeg_update_info = None;
+                Task::perform(
+                    async move { check_ffmpeg_update(&bins).await.map_err(|e| e.to_string()) },
+                    Message::FfmpegUpdateChecked,
+                )
+            }
+            Message::FfmpegUpdateChecked(res) => {
+                self.ffmpeg_checking_update = false;
+                self.ffmpeg_update_info = Some(res);
                 Task::none()
             }
             Message::StartFfmpegDownload => {
@@ -1860,38 +2052,76 @@ impl App {
                     return Task::none();
                 }
                 self.ffmpeg_downloading = true;
+                self.ffmpeg_detect_feedback = None;
                 self.ffmpeg_download_status = "Starting download…".to_string();
                 Task::run(download_ffmpeg_stream(), Message::FfmpegDownload)
             }
-            Message::FfmpegDownload(ev) => {
-                match ev {
-                    FfmpegDownloadEvent::Progress(p) => {
-                        self.ffmpeg_download_status = if let Some(total) = p.total_bytes {
-                            let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
-                            format!("{} — {:.0}%", p.stage, pct)
-                        } else {
-                            p.stage
-                        };
-                    }
-                    FfmpegDownloadEvent::Done(res) => {
-                        self.ffmpeg_downloading = false;
-                        match res {
-                            Ok(bins) => {
-                                self.ffmpeg_download_status =
-                                    format!("FFmpeg {} ready", bins.version);
-                                self.hw_encoders = detect_hw_encoders(&bins);
-                                self.ffmpeg_bins = Some(bins);
-                            }
-                            Err(err) => {
-                                self.ffmpeg_download_status = format!("Error: {err}");
-                            }
+            Message::FfmpegDownload(ev) => match ev {
+                FfmpegDownloadEvent::Progress(p) => {
+                    self.ffmpeg_download_status = if let Some(total) = p.total_bytes {
+                        let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
+                        format!("{} — {:.0}%", p.stage, pct)
+                    } else {
+                        p.stage
+                    };
+                    Task::none()
+                }
+                FfmpegDownloadEvent::Done(res) => {
+                    self.ffmpeg_downloading = false;
+                    match res {
+                        Ok(bins) => {
+                            self.ffmpeg_download_status = format!("FFmpeg {} ready", bins.version);
+                            self.ffmpeg_update_info = None;
+                            self.ffmpeg_detect_feedback = None;
+                            let hw_task = detect_hw_task(bins.clone());
+                            self.ffmpeg_bins = Some(bins);
+                            hw_task
+                        }
+                        Err(err) => {
+                            self.ffmpeg_download_status = format!("Error: {err}");
+                            Task::none()
                         }
                     }
                 }
+            },
+            Message::RedetectYtdlp => {
+                if self.ytdlp_detecting {
+                    return Task::none();
+                }
+                self.ytdlp_detecting = true;
+                self.ytdlp_detect_feedback = None;
+                self.ytdlp_update_info = None;
+                detect_ytdlp_task(self.config.clone(), true)
+            }
+            Message::YtdlpDetected(bin, manual) => {
+                self.ytdlp_detecting = false;
+                if manual {
+                    let s = strings(self.config.language);
+                    self.ytdlp_detect_feedback = Some(match &bin {
+                        Some(b) => (true, format!("✓ {} : {}", s.bin_detected_ok, b.version)),
+                        None => (false, format!("✗ {}", s.bin_detected_missing)),
+                    });
+                }
+                self.ytdlp_bin = bin;
                 Task::none()
             }
-            Message::RedetectYtdlp => {
-                self.ytdlp_bin = locate_ytdlp(&self.config);
+            Message::CheckYtdlpUpdate => {
+                if self.ytdlp_checking_update {
+                    return Task::none();
+                }
+                let Some(bin) = self.ytdlp_bin.clone() else {
+                    return Task::none();
+                };
+                self.ytdlp_checking_update = true;
+                self.ytdlp_update_info = None;
+                Task::perform(
+                    async move { check_ytdlp_update(&bin).await.map_err(|e| e.to_string()) },
+                    Message::YtdlpUpdateChecked,
+                )
+            }
+            Message::YtdlpUpdateChecked(res) => {
+                self.ytdlp_checking_update = false;
+                self.ytdlp_update_info = Some(res);
                 Task::none()
             }
             Message::StartYtdlpDownload => {
@@ -1899,6 +2129,7 @@ impl App {
                     return Task::none();
                 }
                 self.ytdlp_downloading = true;
+                self.ytdlp_detect_feedback = None;
                 self.ytdlp_download_status = "Starting download…".to_string();
                 Task::run(download_ytdlp_stream(), Message::YtdlpDownload)
             }
@@ -1918,6 +2149,8 @@ impl App {
                             Ok(bin) => {
                                 self.ytdlp_download_status =
                                     format!("yt-dlp {} ready", bin.version);
+                                self.ytdlp_update_info = None;
+                                self.ytdlp_detect_feedback = None;
                                 self.ytdlp_bin = Some(bin);
                             }
                             Err(err) => {
@@ -1932,6 +2165,39 @@ impl App {
                 self.config.debug_log_to_file = enabled;
                 let _ = self.config.save();
                 logging::set_file_logging(enabled);
+                Task::none()
+            }
+            Message::SetUiScale(scale) => {
+                self.config.ui_scale = clamp_ui_scale(scale);
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::ZoomIn => {
+                let current = clamp_ui_scale(self.config.ui_scale);
+                let next = UI_SCALE_PRESETS
+                    .iter()
+                    .copied()
+                    .find(|&p| p > current + 0.01)
+                    .unwrap_or(*UI_SCALE_PRESETS.last().unwrap_or(&1.4));
+                self.config.ui_scale = clamp_ui_scale(next);
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::ZoomOut => {
+                let current = clamp_ui_scale(self.config.ui_scale);
+                let prev = UI_SCALE_PRESETS
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&p| p < current - 0.01)
+                    .unwrap_or(*UI_SCALE_PRESETS.first().unwrap_or(&0.9));
+                self.config.ui_scale = clamp_ui_scale(prev);
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::ZoomReset => {
+                self.config.ui_scale = 1.0;
+                let _ = self.config.save();
                 Task::none()
             }
             Message::OpenLogsFolder => {
@@ -2112,37 +2378,113 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         let s = strings(self.config.language);
 
-        let nav_bar = container(
-            row![
+        let brand: Element<'_, Message> = {
+            let brand_row = row![
                 svg(svg::Handle::from_memory(NAVBAR_LOGO_SVG))
-                    .width(22)
-                    .height(20),
+                    .width(24)
+                    .height(22),
                 text("Skali")
-                    .size(16)
+                    .size(18)
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                Space::new().width(18),
-                tab_btn(s.tab_publish, self.tab == Tab::Publish, Tab::Publish),
-                tab_btn(s.tab_youtube, self.tab == Tab::YouTube, Tab::YouTube),
-                tab_btn(s.tab_instances, self.tab == Tab::Instances, Tab::Instances),
-                tab_btn(s.tab_settings, self.tab == Tab::Settings, Tab::Settings),
-                Space::new().width(Length::Fill),
-                button(
-                    text(match self.config.language {
-                        Language::Fr => "FR",
-                        Language::En => "EN",
-                    })
-                    .size(11)
-                )
-                .on_press(Message::ToggleLanguage)
-                .padding([5, 10])
-                .style(secondary_btn),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .padding([10, 20])
-        .width(Length::Fill)
-        .style(navbar_box);
+            .align_y(Alignment::Center);
+            if USE_CUSTOM_TITLEBAR {
+                mouse_area(brand_row)
+                    .on_press(Message::WindowTitlebarPress)
+                    .into()
+            } else {
+                brand_row.into()
+            }
+        };
+
+        let drag_spacer: Element<'_, Message> = if USE_CUSTOM_TITLEBAR {
+            mouse_area(
+                container(Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(34.0)),
+            )
+            .on_press(Message::WindowTitlebarPress)
+            .into()
+        } else {
+            Space::new().width(Length::Fill).into()
+        };
+
+        let mut nav_row = row![
+            brand,
+            Space::new().width(18),
+            tab_btn(s.tab_publish, self.tab == Tab::Publish, Tab::Publish),
+            tab_btn(s.tab_youtube, self.tab == Tab::YouTube, Tab::YouTube),
+            tab_btn(s.tab_instances, self.tab == Tab::Instances, Tab::Instances),
+            tab_btn(s.tab_settings, self.tab == Tab::Settings, Tab::Settings),
+            drag_spacer,
+            button(
+                text(match self.config.language {
+                    Language::Fr => "FR",
+                    Language::En => "EN",
+                })
+                .size(12)
+            )
+            .on_press(Message::ToggleLanguage)
+            .padding([5, 10])
+            .style(secondary_btn),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if USE_CUSTOM_TITLEBAR {
+            let vsep = container(Space::new())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(18.0))
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x25, 0x29, 0x34))),
+                    ..Default::default()
+                });
+            let max_svg = if self.window_maximized {
+                WIN_RESTORE_SVG
+            } else {
+                WIN_MAX_SVG
+            };
+            nav_row = nav_row
+                .push(Space::new().width(4))
+                .push(vsep)
+                .push(Space::new().width(4))
+                .push(
+                    button(
+                        svg(svg::Handle::from_memory(WIN_MIN_SVG))
+                            .width(12)
+                            .height(12),
+                    )
+                    .on_press(Message::WindowMinimize)
+                    .padding([8, 12])
+                    .style(win_ctrl_btn),
+                )
+                .push(
+                    button(svg(svg::Handle::from_memory(max_svg)).width(12).height(12))
+                        .on_press(Message::WindowToggleMaximize)
+                        .padding([8, 12])
+                        .style(win_ctrl_btn),
+                )
+                .push(
+                    button(
+                        svg(svg::Handle::from_memory(WIN_CLOSE_SVG))
+                            .width(12)
+                            .height(12),
+                    )
+                    .on_press(Message::WindowClose)
+                    .padding([8, 12])
+                    .style(win_close_btn),
+                );
+        }
+
+        let nav_bar = container(nav_row)
+            .padding(if USE_CUSTOM_TITLEBAR {
+                [6, 10]
+            } else {
+                [10, 20]
+            })
+            .width(Length::Fill)
+            .style(navbar_box);
 
         let mut shell = column![nav_bar, rule::horizontal(1)];
 
@@ -2176,7 +2518,7 @@ impl App {
                     && inst.cloudflare.is_some()
                 {
                     actions = actions.push(
-                        button(text(s.update_now).size(11))
+                        button(text(s.update_now).size(12))
                             .on_press_maybe(
                                 (!self.cf_deploying)
                                     .then(|| Message::CfStartUpdate(inst.name.clone())),
@@ -2187,14 +2529,14 @@ impl App {
                 }
                 if app_has_update {
                     actions = actions.push(
-                        button(text(s.download_release).size(11))
+                        button(text(s.download_release).size(12))
                             .on_press(Message::OpenUrl(rel.html_url.clone()))
                             .padding([5, 11])
                             .style(secondary_btn),
                     );
                 }
                 actions = actions.push(
-                    button(text(s.close).size(11))
+                    button(text(s.close).size(12))
                         .on_press(Message::DismissUpdateBanner)
                         .padding([5, 9])
                         .style(secondary_btn),
@@ -2203,7 +2545,7 @@ impl App {
                 let upd_bar = container(
                     row![
                         text(msg_parts.join("  ·  "))
-                            .size(12)
+                            .size(14)
                             .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                         Space::new().width(Length::Fill),
                         actions,
@@ -2246,15 +2588,15 @@ impl App {
                 row![
                     column![
                         text(s.report_bug)
-                            .size(12)
+                            .size(14)
                             .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                         text(s.report_bug_hint)
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
                     ]
                     .spacing(3)
                     .width(Length::Fill),
-                    button(text(s.open_github_issue).size(11))
+                    button(text(s.open_github_issue).size(12))
                         .on_press(Message::OpenGithubBugReport)
                         .padding([6, 12])
                         .style(primary_btn),
@@ -2264,12 +2606,12 @@ impl App {
                         } else {
                             s.copy_diagnostics
                         })
-                        .size(11)
+                        .size(12)
                     )
                     .on_press(Message::CopyDiagnosticReport)
                     .padding([6, 12])
                     .style(secondary_btn),
-                    button(text(s.close).size(11))
+                    button(text(s.close).size(12))
                         .on_press(Message::ToggleBugReport)
                         .padding([6, 10])
                         .style(secondary_btn),
@@ -2291,23 +2633,23 @@ impl App {
         let footer_bar = container(
             row![
                 text(format!("© 2026 Skali  ·  v{APP_VERSION}  ·  MIT"))
-                    .size(11)
+                    .size(12)
                     .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
                 Space::new().width(Length::Fill),
-                button(text(site_label).size(11))
+                button(text(site_label).size(12))
                     .on_press(Message::OpenUrl("https://skali.dppst.com".to_string()))
                     .padding([2, 6])
                     .style(footer_link_btn),
-                text("·").size(11).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
-                button(text("GitHub").size(11))
+                text("·").size(12).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
+                button(text("GitHub").size(12))
                     .on_press(Message::OpenUrl(
                         "https://github.com/toorop/skali".to_string()
                     ))
                     .padding([2, 6])
                     .style(footer_link_btn),
-                text("·").size(11).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
+                text("·").size(12).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
                 with_tip(
-                    button(text(s.report_bug).size(11))
+                    button(text(s.report_bug).size(12))
                         .on_press(Message::ToggleBugReport)
                         .padding([2, 6])
                         .style(footer_link_btn),
@@ -2322,7 +2664,14 @@ impl App {
         .width(Length::Fill)
         .style(navbar_box);
 
-        shell.push(rule::horizontal(1)).push(footer_bar).into()
+        let full_shell: Element<'_, Message> =
+            shell.push(rule::horizontal(1)).push(footer_bar).into();
+
+        if USE_CUSTOM_TITLEBAR && !self.window_maximized {
+            wrap_with_frameless_resize(full_shell)
+        } else {
+            full_shell
+        }
     }
 
     fn view_publish(&self) -> Element<'_, Message> {
@@ -2340,7 +2689,7 @@ impl App {
                 Some(Message::SwitchTab(Tab::Instances)),
             ));
         }
-        if self.ffmpeg_bins.is_none() {
+        if !self.ffmpeg_detecting && self.ffmpeg_bins.is_none() {
             content = content.push(action_banner(
                 s.no_ffmpeg_title,
                 s.no_ffmpeg_warn,
@@ -2349,7 +2698,7 @@ impl App {
                 (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload),
             ));
         }
-        if self.ytdlp_bin.is_none() {
+        if !self.ytdlp_detecting && self.ytdlp_bin.is_none() {
             content = content.push(action_banner(
                 s.no_ytdlp_title,
                 s.no_ytdlp_warn,
@@ -2396,7 +2745,7 @@ impl App {
             && has_runnable;
 
         let actions_group = row![
-            button(text(s.add_videos).size(12))
+            button(text(s.add_videos).size(14))
                 .on_press(Message::PickFiles)
                 .padding([7, 13])
                 .style(if has_runnable {
@@ -2404,7 +2753,7 @@ impl App {
                 } else {
                     primary_btn
                 }),
-            button(text(s.start_queue).size(12))
+            button(text(s.start_queue).size(14))
                 .on_press_maybe(can_start.then_some(Message::StartQueue))
                 .padding([7, 13])
                 .style(if can_start {
@@ -2412,7 +2761,7 @@ impl App {
                 } else {
                     secondary_btn
                 }),
-            button(text(s.clear_completed).size(12))
+            button(text(s.clear_completed).size(14))
                 .on_press_maybe(has_completed.then_some(Message::ClearCompleted))
                 .padding([7, 12])
                 .style(secondary_btn),
@@ -2422,7 +2771,7 @@ impl App {
 
         let selectors_group = row![
             text(format!("{}:", s.preset))
-                .size(11)
+                .size(12)
                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
             tooltip(
                 pick_list(
@@ -2430,13 +2779,13 @@ impl App {
                     Some(PresetOption(self.config.default_preset, lang)),
                     Message::SelectDefaultPreset
                 )
-                .width(Length::Fixed(152.0))
-                .text_size(12)
+                .width(Length::Fixed(176.0))
+                .text_size(14)
                 .padding([6, 10])
                 .style(clean_pick_list),
                 container(
                     text(s.preset_tooltip)
-                        .size(11)
+                        .size(12)
                         .color(Color::from_rgb8(0xEC, 0xEE, 0xF2))
                 )
                 .padding([6, 10])
@@ -2446,17 +2795,17 @@ impl App {
             .gap(6),
             Space::new().width(6),
             text(format!("{}:", s.target))
-                .size(11)
+                .size(12)
                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
             tooltip(
                 pick_list(instance_names, active_name, Message::SelectActiveInstance)
-                    .width(Length::Fixed(132.0))
-                    .text_size(12)
+                    .width(Length::Fixed(152.0))
+                    .text_size(14)
                     .padding([6, 10])
                     .style(clean_pick_list),
                 container(
                     text(target_tip)
-                        .size(11)
+                        .size(12)
                         .color(Color::from_rgb8(0xEC, 0xEE, 0xF2))
                 )
                 .padding([6, 10])
@@ -2479,7 +2828,7 @@ impl App {
         let drop_zone = button(
             container(
                 text(if hovering { s.drop_active } else { s.drop_hint })
-                    .size(12)
+                    .size(14)
                     .color(if hovering {
                         Color::from_rgb8(0xEC, 0xEE, 0xF2)
                     } else {
@@ -2563,7 +2912,7 @@ impl App {
             let mut actions = row![].spacing(6).align_y(Alignment::Center);
             if let Some(url) = &job.admin_edit_url {
                 actions = actions.push(
-                    button(text(s.open_in_browser).size(11))
+                    button(text(s.open_in_browser).size(12))
                         .on_press(Message::OpenUrl(url.clone()))
                         .padding([5, 10])
                         .style(primary_btn),
@@ -2571,7 +2920,7 @@ impl App {
             }
             if job.status == JobStatus::Failed {
                 actions = actions.push(
-                    button(text(s.retry).size(11))
+                    button(text(s.retry).size(12))
                         .on_press(Message::RetryJob(job.id.clone()))
                         .padding([5, 10])
                         .style(secondary_btn),
@@ -2579,21 +2928,21 @@ impl App {
             }
             if self.running_job_id.as_deref() == Some(&job.id) {
                 actions = actions.push(
-                    button(text(s.cancel).size(11))
+                    button(text(s.cancel).size(12))
                         .on_press(Message::CancelJob(job.id.clone()))
                         .padding([5, 10])
                         .style(danger_btn),
                 );
             } else {
                 actions = actions.push(
-                    button(text(s.remove).size(11))
+                    button(text(s.remove).size(12))
                         .on_press(Message::RemoveJob(job.id.clone()))
                         .padding([5, 10])
                         .style(danger_btn),
                 );
             }
 
-            let status_pill = container(text(status_text).size(11).color(badge_fg))
+            let status_pill = container(text(status_text).size(12).color(badge_fg))
                 .padding([2, 8])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(badge_bg)),
@@ -2609,11 +2958,11 @@ impl App {
                 row![
                     column![
                         text(file_name)
-                            .size(13)
+                            .size(15)
                             .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
                         row![
                             text(&job.instance_name)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                             status_pill,
                         ]
@@ -2638,10 +2987,10 @@ impl App {
                     container(
                         row![
                             text(s.yt_unlisted_reminder)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                             Space::new().width(Length::Fill),
-                            button(text(s.yt_open_studio).size(11))
+                            button(text(s.yt_open_studio).size(12))
                                 .on_press(Message::OpenUrl(studio_url))
                                 .padding([4, 10])
                                 .style(secondary_btn),
@@ -2688,7 +3037,7 @@ impl App {
                 Some(Message::SwitchTab(Tab::Instances)),
             ));
         }
-        if self.ffmpeg_bins.is_none() {
+        if !self.ffmpeg_detecting && self.ffmpeg_bins.is_none() {
             content = content.push(action_banner(
                 s.no_ffmpeg_title,
                 s.no_ffmpeg_warn,
@@ -2697,7 +3046,7 @@ impl App {
                 (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload),
             ));
         }
-        if self.ytdlp_bin.is_none() {
+        if !self.ytdlp_detecting && self.ytdlp_bin.is_none() {
             content = content.push(action_banner(
                 s.no_ytdlp_title,
                 s.no_ytdlp_warn,
@@ -2716,7 +3065,7 @@ impl App {
                     text_input(s.yt_url_placeholder, &self.yt_url_input)
                         .on_input(Message::YtUrlChanged)
                         .on_submit(Message::AnalyzeYoutube)
-                        .size(12)
+                        .size(14)
                         .padding([8, 10])
                         .style(clean_input),
                     button(
@@ -2725,7 +3074,7 @@ impl App {
                         } else {
                             s.yt_analyze
                         })
-                        .size(12)
+                        .size(14)
                     )
                     .on_press_maybe(can_analyze.then_some(Message::AnalyzeYoutube))
                     .padding([8, 14])
@@ -2735,18 +3084,18 @@ impl App {
                 .align_y(Alignment::Center),
                 row![
                     text(format!("{}:", s.yt_cookies_label))
-                        .size(11)
+                        .size(12)
                         .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                     pick_list(
                         BrowserCookieOption::ALL,
                         Some(self.yt_cookie_opt),
                         Message::YtCookieSelected
                     )
-                    .text_size(12)
+                    .text_size(14)
                     .padding([5, 10])
                     .style(clean_pick_list),
                     text(s.yt_cookies_hint)
-                        .size(11)
+                        .size(12)
                         .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
                 ]
                 .spacing(10)
@@ -2762,7 +3111,7 @@ impl App {
 
         if let Some(err) = &self.yt_error {
             content = content.push(
-                container(text(err).size(12).color(Color::from_rgb8(0xFC, 0xA5, 0xA5)))
+                container(text(err).size(14).color(Color::from_rgb8(0xFC, 0xA5, 0xA5)))
                     .padding([10, 14])
                     .width(Length::Fill)
                     .style(|_| container::Style {
@@ -2801,18 +3150,18 @@ impl App {
 
             let bar = row![
                 text(header_label)
-                    .size(12)
+                    .size(14)
                     .color(Color::from_rgb8(0xD4, 0xD8, 0xE2)),
                 Space::new().width(Length::Fill),
-                button(text(s.yt_select_all).size(11))
+                button(text(s.yt_select_all).size(12))
                     .on_press(Message::SelectAllYoutube)
                     .padding([5, 10])
                     .style(secondary_btn),
-                button(text(s.yt_select_none).size(11))
+                button(text(s.yt_select_none).size(12))
                     .on_press(Message::SelectNoneYoutube)
                     .padding([5, 10])
                     .style(secondary_btn),
-                button(text(format!("{} ({})", s.yt_import_selected, selected_count)).size(12))
+                button(text(format!("{} ({})", s.yt_import_selected, selected_count)).size(14))
                     .on_press_maybe(can_import.then_some(Message::ImportSelectedYoutube))
                     .padding([6, 12])
                     .style(if can_import {
@@ -2850,10 +3199,10 @@ impl App {
                         .size(16),
                     column![
                         text(&item.title)
-                            .size(13)
+                            .size(15)
                             .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
                         text(meta_parts.join(" · "))
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                     ]
                     .spacing(3),
@@ -2866,7 +3215,7 @@ impl App {
                     row_content = row_content.push(
                         container(
                             text(s.yt_already_imported)
-                                .size(10)
+                                .size(12)
                                 .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
                         )
                         .padding([2, 8])
@@ -2894,7 +3243,7 @@ impl App {
             content = content.push(
                 container(
                     text(s.yt_empty_hint)
-                        .size(12)
+                        .size(14)
                         .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                 )
                 .padding(20)
@@ -2912,7 +3261,7 @@ impl App {
 
         let mode_bar = row![
             with_tip(
-                button(text(s.inst_mode_deploy).size(12))
+                button(text(s.inst_mode_deploy).size(14))
                     .on_press(Message::SetInstanceMode(InstanceViewMode::Deploy))
                     .padding([7, 14])
                     .style(if self.inst_mode == Some(InstanceViewMode::Deploy) {
@@ -2924,7 +3273,7 @@ impl App {
                 tooltip::Position::Bottom,
             ),
             with_tip(
-                button(text(s.inst_mode_connect).size(12))
+                button(text(s.inst_mode_connect).size(14))
                     .on_press(Message::SetInstanceMode(InstanceViewMode::Connect))
                     .padding([7, 14])
                     .style(if self.inst_mode == Some(InstanceViewMode::Connect) {
@@ -2937,7 +3286,7 @@ impl App {
             ),
             Space::new().width(Length::Fill),
             text(self.inst_feedback.as_deref().unwrap_or(""))
-                .size(11)
+                .size(12)
                 .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
         ]
         .spacing(8)
@@ -2949,23 +3298,23 @@ impl App {
                 let mut connect_col = column![
                     row![
                         text(s.inst_mode_connect)
-                            .size(14)
+                            .size(16)
                             .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                         Space::new().width(Length::Fill),
-                        button(text("✕").size(11))
+                        button(text("✕").size(12))
                             .on_press(Message::CloseInstancePanel)
                             .padding([3, 8])
                             .style(secondary_btn),
                     ]
                     .align_y(Alignment::Center),
                     text(s.cf_recover_title)
-                        .size(12)
+                        .size(14)
                         .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                     text(s.cf_recover_hint)
-                        .size(11)
+                        .size(12)
                         .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
                     row![
-                        button(text(s.cf_create_token).size(12))
+                        button(text(s.cf_create_token).size(14))
                             .on_press(Message::OpenUrl(CF_API_TOKEN_CREATE_URL.to_string()))
                             .padding([7, 12])
                             .style(secondary_btn),
@@ -2977,7 +3326,7 @@ impl App {
                             .on_input(Message::CfTokenChanged)
                             .on_submit(Message::CfScanExisting)
                             .secure(true)
-                            .size(12)
+                            .size(14)
                             .padding([8, 10])
                             .style(clean_input),
                         button(
@@ -2986,7 +3335,7 @@ impl App {
                             } else {
                                 s.cf_recover_scan_btn
                             })
-                            .size(12)
+                            .size(14)
                         )
                         .on_press_maybe(
                             (!self.cf_recover_scanning && !self.cf_token_input.trim().is_empty())
@@ -3002,14 +3351,14 @@ impl App {
 
                 if let Some(err) = &self.cf_recover_error {
                     connect_col = connect_col
-                        .push(text(err).size(11).color(Color::from_rgb8(0xF8, 0x71, 0x71)));
+                        .push(text(err).size(12).color(Color::from_rgb8(0xF8, 0x71, 0x71)));
                 }
 
                 if self.cf_recover_scanned {
                     if self.cf_recover_results.is_empty() {
                         connect_col = connect_col.push(
                             text(s.cf_recover_none_found)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                         );
                     } else {
@@ -3045,7 +3394,7 @@ impl App {
                             let action_el: Element<'_, Message> = if already_managed {
                                 container(
                                     text(s.cf_recover_already_managed)
-                                        .size(11)
+                                        .size(12)
                                         .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
                                 )
                                 .padding([4, 10])
@@ -3067,7 +3416,7 @@ impl App {
                                 } else {
                                     s.cf_recover_adopt_btn
                                 };
-                                button(text(label).size(11))
+                                button(text(label).size(12))
                                     .on_press_maybe(
                                         (!self.cf_deploying)
                                             .then_some(Message::CfAdoptInstance(idx)),
@@ -3082,10 +3431,10 @@ impl App {
                                     row![
                                         column![
                                             text(&item.site_name)
-                                                .size(12)
+                                                .size(14)
                                                 .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
                                             text(details)
-                                                .size(10)
+                                                .size(12)
                                                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                         ]
                                         .spacing(3),
@@ -3121,7 +3470,7 @@ impl App {
                         } else {
                             s.inst_manual_show
                         })
-                        .size(11),
+                        .size(12),
                     )
                     .on_press(Message::ToggleManualConnect)
                     .padding([4, 8])
@@ -3133,22 +3482,22 @@ impl App {
                         column![
                             text_input(s.instance_name, &self.inst_name)
                                 .on_input(Message::InstNameChanged)
-                                .size(12)
+                                .size(14)
                                 .padding([8, 10])
                                 .style(clean_input),
                             text_input(s.instance_url, &self.inst_url)
                                 .on_input(Message::InstUrlChanged)
-                                .size(12)
+                                .size(14)
                                 .padding([8, 10])
                                 .style(clean_input),
                             text_input(s.instance_key, &self.inst_key)
                                 .on_input(Message::InstKeyChanged)
                                 .secure(true)
-                                .size(12)
+                                .size(14)
                                 .padding([8, 10])
                                 .style(clean_input),
                             row![
-                                button(text(s.save_instance).size(12))
+                                button(text(s.save_instance).size(14))
                                     .on_press(Message::SaveInstance)
                                     .padding([7, 14])
                                     .style(primary_btn),
@@ -3177,10 +3526,10 @@ impl App {
                             .push(
                                 row![
                                     text(s.cf_have_account_q)
-                                        .size(14)
+                                        .size(16)
                                         .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                                     Space::new().width(Length::Fill),
-                                    button(text("✕").size(11))
+                                    button(text("✕").size(12))
                                         .on_press(Message::CloseInstancePanel)
                                         .padding([3, 8])
                                         .style(secondary_btn),
@@ -3189,16 +3538,16 @@ impl App {
                             )
                             .push(
                                 text(s.cf_no_account_hint)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
                             )
                             .push(
                                 row![
-                                    button(text(s.cf_have_account_yes).size(12))
+                                    button(text(s.cf_have_account_yes).size(14))
                                         .on_press(Message::CfSetStep(CfWizardStep::Token))
                                         .padding([8, 16])
                                         .style(primary_btn),
-                                    button(text(s.cf_have_account_no).size(12))
+                                    button(text(s.cf_have_account_no).size(14))
                                         .on_press(Message::CfSetStep(CfWizardStep::CreateAccount))
                                         .padding([8, 16])
                                         .style(secondary_btn),
@@ -3211,10 +3560,10 @@ impl App {
                             .push(
                                 row![
                                     text(s.cf_step_account_title)
-                                        .size(14)
+                                        .size(16)
                                         .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                                     Space::new().width(Length::Fill),
-                                    button(text("✕").size(11))
+                                    button(text("✕").size(12))
                                         .on_press(Message::CloseInstancePanel)
                                         .padding([3, 8])
                                         .style(secondary_btn),
@@ -3223,18 +3572,18 @@ impl App {
                             )
                             .push(
                                 text(s.cf_no_account_hint)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
                             )
                             .push(
                                 row![
-                                    button(text(s.cf_create_account).size(12))
+                                    button(text(s.cf_create_account).size(14))
                                         .on_press(Message::OpenUrl(
                                             "https://dash.cloudflare.com/sign-up".to_string()
                                         ))
                                         .padding([8, 16])
                                         .style(primary_btn),
-                                    button(text(s.cf_step_account_done).size(12))
+                                    button(text(s.cf_step_account_done).size(14))
                                         .on_press(Message::CfSetStep(CfWizardStep::Token))
                                         .padding([8, 16])
                                         .style(secondary_btn),
@@ -3246,10 +3595,10 @@ impl App {
                         cf_col = cf_col.push(
                             row![
                                 text(format!("{}…", s.cf_step1_title))
-                                    .size(13)
+                                    .size(15)
                                     .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                                 Space::new().width(Length::Fill),
-                                button(text("✕").size(11))
+                                button(text("✕").size(12))
                                     .on_press(Message::CloseInstancePanel)
                                     .padding([3, 8])
                                     .style(secondary_btn),
@@ -3262,14 +3611,14 @@ impl App {
                             .push(
                                 row![
                                     text(s.cf_step1_title)
-                                        .size(14)
+                                        .size(16)
                                         .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                                     Space::new().width(Length::Fill),
-                                    button(text(s.cf_have_account_no).size(11))
+                                    button(text(s.cf_have_account_no).size(12))
                                         .on_press(Message::CfSetStep(CfWizardStep::CreateAccount))
                                         .padding([3, 8])
                                         .style(footer_link_btn),
-                                    button(text("✕").size(11))
+                                    button(text("✕").size(12))
                                         .on_press(Message::CloseInstancePanel)
                                         .padding([3, 8])
                                         .style(secondary_btn),
@@ -3278,14 +3627,14 @@ impl App {
                                 .align_y(Alignment::Center),
                             )
                             .push(
-                                button(text(s.cf_create_token).size(12))
+                                button(text(s.cf_create_token).size(14))
                                     .on_press(Message::OpenUrl(CF_API_TOKEN_CREATE_URL.to_string()))
                                     .padding([8, 14])
                                     .style(primary_btn),
                             )
                             .push(
                                 text(s.cf_token_permissions_hint)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                             )
                             .push(
@@ -3293,7 +3642,7 @@ impl App {
                                     text_input(s.cf_token_placeholder, &self.cf_token_input)
                                         .on_input(Message::CfTokenChanged)
                                         .secure(true)
-                                        .size(12)
+                                        .size(14)
                                         .padding([8, 10])
                                         .style(clean_input),
                                     button(
@@ -3302,7 +3651,7 @@ impl App {
                                         } else {
                                             s.cf_verify_btn
                                         })
-                                        .size(12)
+                                        .size(14)
                                     )
                                     .on_press_maybe(
                                         (!self.cf_verifying
@@ -3326,10 +3675,10 @@ impl App {
                             .push(
                                 row![
                                     text(s.cf_step_r2_title)
-                                        .size(14)
+                                        .size(16)
                                         .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                                     Space::new().width(Length::Fill),
-                                    button(text("✕").size(11))
+                                    button(text("✕").size(12))
                                         .on_press(Message::CloseInstancePanel)
                                         .padding([3, 8])
                                         .style(secondary_btn),
@@ -3338,12 +3687,12 @@ impl App {
                             )
                             .push(
                                 text(s.cf_step_r2_hint)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
                             )
                             .push(
                                 row![
-                                    button(text(s.cf_open_r2).size(12))
+                                    button(text(s.cf_open_r2).size(14))
                                         .on_press(Message::OpenUrl(r2_url))
                                         .padding([8, 14])
                                         .style(primary_btn),
@@ -3353,7 +3702,7 @@ impl App {
                                         } else {
                                             s.cf_step_r2_recheck
                                         })
-                                        .size(12)
+                                        .size(14)
                                     )
                                     .on_press_maybe(
                                         (!self.cf_verifying).then_some(Message::CfVerifyToken),
@@ -3368,14 +3717,14 @@ impl App {
                         cf_col = cf_col.push(
                             row![
                                 text(s.cf_step2_title)
-                                    .size(14)
+                                    .size(16)
                                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                                 Space::new().width(Length::Fill),
-                                button(text(s.cf_change_token).size(11))
+                                button(text(s.cf_change_token).size(12))
                                     .on_press(Message::CfSetStep(CfWizardStep::Token))
                                     .padding([3, 8])
                                     .style(footer_link_btn),
-                                button(text("✕").size(11))
+                                button(text("✕").size(12))
                                     .on_press(Message::CloseInstancePanel)
                                     .padding([3, 8])
                                     .style(secondary_btn),
@@ -3391,7 +3740,7 @@ impl App {
                                     self.cf_selected_account.clone(),
                                     Message::CfAccountSelected,
                                 )
-                                .text_size(12)
+                                .text_size(14)
                                 .padding([7, 10]),
                             );
                         }
@@ -3400,12 +3749,12 @@ impl App {
                             row![
                                 text_input(s.cf_site_name, &self.cf_site_name)
                                     .on_input(Message::CfSiteNameChanged)
-                                    .size(12)
+                                    .size(14)
                                     .padding([8, 10])
                                     .style(clean_input),
                                 text_input(s.cf_admin_email, &self.cf_admin_email)
                                     .on_input(Message::CfAdminEmailChanged)
-                                    .size(12)
+                                    .size(14)
                                     .padding([8, 10])
                                     .style(clean_input),
                             ]
@@ -3436,9 +3785,9 @@ impl App {
 
                         let mut domain_row = row![
                             text(s.cf_domain_mode)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                            button(text(s.cf_domain_free).size(11))
+                            button(text(s.cf_domain_free).size(12))
                                 .on_press(Message::CfUseCustomDomain(false))
                                 .padding([5, 10])
                                 .style(if !self.cf_use_custom_domain {
@@ -3452,7 +3801,7 @@ impl App {
 
                         if !self.cf_zones.is_empty() {
                             domain_row = domain_row.push(
-                                button(text(s.cf_domain_custom).size(11))
+                                button(text(s.cf_domain_custom).size(12))
                                     .on_press(Message::CfUseCustomDomain(true))
                                     .padding([5, 10])
                                     .style(if self.cf_use_custom_domain {
@@ -3464,7 +3813,7 @@ impl App {
                         }
                         domain_row = domain_row.push(
                             text(preview_url)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
                         );
                         cf_col = cf_col.push(domain_row);
@@ -3477,17 +3826,17 @@ impl App {
                                         &self.cf_subdomain_prefix
                                     )
                                     .on_input(Message::CfSubdomainPrefixChanged)
-                                    .size(12)
+                                    .size(14)
                                     .padding([7, 10])
                                     .width(Length::Fixed(180.0))
                                     .style(clean_input),
-                                    text(".").size(14).color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                                    text(".").size(16).color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                     pick_list(
                                         self.cf_zones.clone(),
                                         self.cf_selected_zone.clone(),
                                         Message::CfZoneSelected,
                                     )
-                                    .text_size(12)
+                                    .text_size(14)
                                     .padding([7, 10]),
                                 ]
                                 .spacing(6)
@@ -3502,17 +3851,17 @@ impl App {
                         cf_col = cf_col.push(
                             row![
                                 text(s.cf_region_label)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                 pick_list(
                                     regions,
                                     Some(RegionOption(self.cf_region, lang)),
                                     Message::CfRegionSelected,
                                 )
-                                .text_size(12)
+                                .text_size(14)
                                 .padding([6, 10]),
                                 text(s.cf_region_hint)
-                                    .size(10)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
                             ]
                             .spacing(8)
@@ -3527,7 +3876,7 @@ impl App {
                                 } else {
                                     s.cf_advanced_show
                                 })
-                                .size(11),
+                                .size(12),
                             )
                             .on_press(Message::CfToggleAdvanced)
                             .padding([4, 8])
@@ -3540,11 +3889,11 @@ impl App {
                                     column![
                                         row![
                                             text(s.cf_script_name)
-                                                .size(11)
+                                                .size(12)
                                                 .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                             text_input("skali", &self.cf_script_name)
                                                 .on_input(Message::CfScriptNameChanged)
-                                                .size(12)
+                                                .size(14)
                                                 .padding([6, 10])
                                                 .width(Length::Fixed(200.0))
                                                 .style(clean_input),
@@ -3552,14 +3901,14 @@ impl App {
                                         .spacing(8)
                                         .align_y(Alignment::Center),
                                         text(s.cf_local_bundle_label)
-                                            .size(11)
+                                            .size(12)
                                             .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                                         text_input(
                                             "/path/to/skali-web-v1.0.0.zip",
                                             &self.cf_local_bundle_input
                                         )
                                         .on_input(Message::CfLocalBundleChanged)
-                                        .size(11)
+                                        .size(12)
                                         .padding([6, 10])
                                         .style(clean_input),
                                     ]
@@ -3589,7 +3938,7 @@ impl App {
                                     } else {
                                         s.cf_deploy_btn
                                     })
-                                    .size(12)
+                                    .size(14)
                                 )
                                 .on_press_maybe(
                                     (!self.cf_deploying).then_some(Message::CfStartDeploy)
@@ -3614,7 +3963,7 @@ impl App {
                                             .size(15)
                                             .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
                                         Space::new().width(Length::Fill),
-                                        button(text("✕").size(11))
+                                        button(text("✕").size(12))
                                             .on_press(Message::CloseInstancePanel)
                                             .padding([3, 8])
                                             .style(secondary_btn),
@@ -3623,13 +3972,13 @@ impl App {
                                 )
                                 .push(
                                     text(format!("{site_url}  (v{ver})"))
-                                        .size(12)
+                                        .size(14)
                                         .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
                                 )
                                 .push(
                                     row![
                                         with_tip(
-                                            button(text(s.open_admin).size(12))
+                                            button(text(s.open_admin).size(14))
                                                 .on_press_maybe((!inst_name.is_empty()).then_some(
                                                     Message::OpenAdminMagicLogin(inst_name)
                                                 ))
@@ -3638,12 +3987,12 @@ impl App {
                                             s.open_admin_tip,
                                             tooltip::Position::Top,
                                         ),
-                                        button(text(s.cf_done_publish_btn).size(12))
+                                        button(text(s.cf_done_publish_btn).size(14))
                                             .on_press(Message::SwitchTab(Tab::Publish))
                                             .padding([8, 16])
                                             .style(secondary_btn),
                                         Space::new().width(Length::Fill),
-                                        button(text(s.cf_done_another_btn).size(11))
+                                        button(text(s.cf_done_another_btn).size(12))
                                             .on_press(Message::CfSetStep(CfWizardStep::Configure))
                                             .padding([6, 12])
                                             .style(footer_link_btn),
@@ -3674,7 +4023,7 @@ impl App {
                     .push(progress_bar(0.0..=1.0, self.cf_deploy_progress))
                     .push(
                         text(&self.cf_deploy_step)
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                     );
             } else {
@@ -3683,12 +4032,12 @@ impl App {
                     top_row = top_row
                         .push(
                             text(err)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0xF8, 0x71, 0x71))
                                 .width(Length::Fill),
                         )
                         .push(
-                            button(text(s.report_bug).size(11))
+                            button(text(s.report_bug).size(12))
                                 .on_press(Message::ToggleBugReport)
                                 .padding([5, 10])
                                 .style(danger_btn),
@@ -3696,13 +4045,13 @@ impl App {
                 } else {
                     top_row = top_row.push(
                         text(&self.cf_deploy_step)
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0x6E, 0xE7, 0xB7))
                             .width(Length::Fill),
                     );
                 }
                 top_row = top_row.push(
-                    button(text("✕").size(11))
+                    button(text("✕").size(12))
                         .on_press(Message::ClearDeployLogs)
                         .padding([5, 9])
                         .style(secondary_btn),
@@ -3718,10 +4067,10 @@ impl App {
                 };
                 let log_header = row![
                     text(s.deploy_logs)
-                        .size(10)
+                        .size(12)
                         .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
                     Space::new().width(Length::Fill),
-                    button(text(copy_label).size(10))
+                    button(text(copy_label).size(12))
                         .on_press(Message::CopyDeployLogs)
                         .padding([3, 8])
                         .style(secondary_btn),
@@ -3734,7 +4083,7 @@ impl App {
                         column![
                             log_header,
                             text(log_text)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
                         ]
                         .spacing(6),
@@ -3779,7 +4128,7 @@ impl App {
 
             let mut title_row = row![
                 text(&inst.name)
-                    .size(13)
+                    .size(15)
                     .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
             ]
             .spacing(8)
@@ -3789,7 +4138,7 @@ impl App {
                 title_row = title_row.push(
                     container(
                         text(s.active_badge)
-                            .size(10)
+                            .size(12)
                             .color(Color::from_rgb8(0x6E, 0xE7, 0xB7)),
                     )
                     .padding([2, 7])
@@ -3807,21 +4156,21 @@ impl App {
             if let Some(v) = &web_ver {
                 title_row = title_row.push(
                     text(format!("v{v}"))
-                        .size(10)
+                        .size(12)
                         .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                 );
             }
             if inst.cloudflare.is_some() {
                 title_row = title_row.push(
                     text("Cloudflare")
-                        .size(10)
+                        .size(12)
                         .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
                 );
             }
 
             let mut actions = row![
                 with_tip(
-                    button(text(s.open_admin).size(11))
+                    button(text(s.open_admin).size(12))
                         .on_press(Message::OpenAdminMagicLogin(inst.name.clone()))
                         .padding([5, 10])
                         .style(secondary_btn),
@@ -3829,7 +4178,7 @@ impl App {
                     tooltip::Position::Bottom,
                 ),
                 with_tip(
-                    button(text(s.test_conn).size(11))
+                    button(text(s.test_conn).size(12))
                         .on_press(Message::TestInstance(inst.name.clone()))
                         .padding([5, 10])
                         .style(secondary_btn),
@@ -3842,7 +4191,7 @@ impl App {
 
             if let Some(cf_meta) = &inst.cloudflare {
                 actions = actions.push(with_tip(
-                    button(text(s.update_site_btn).size(11))
+                    button(text(s.update_site_btn).size(12))
                         .on_press_maybe(
                             (!self.cf_deploying).then(|| Message::CfStartUpdate(inst.name.clone())),
                         )
@@ -3857,7 +4206,7 @@ impl App {
                         None => s.rollback_btn.to_string(),
                     };
                     actions = actions.push(with_tip(
-                        button(text(rb_label).size(11))
+                        button(text(rb_label).size(12))
                             .on_press_maybe(
                                 (!self.cf_deploying)
                                     .then(|| Message::CfStartRollback(inst.name.clone())),
@@ -3870,7 +4219,7 @@ impl App {
                 }
             } else {
                 actions = actions.push(with_tip(
-                    button(text(s.cf_link_card_btn).size(11))
+                    button(text(s.cf_link_card_btn).size(12))
                         .on_press_maybe(
                             (!self.cf_deploying).then_some(Message::LinkManualInstanceToCloudflare),
                         )
@@ -3883,7 +4232,7 @@ impl App {
 
             if !is_active {
                 actions = actions.push(with_tip(
-                    button(text(s.set_active).size(11))
+                    button(text(s.set_active).size(12))
                         .on_press(Message::ActivateInstance(inst.name.clone()))
                         .padding([5, 10])
                         .style(secondary_btn),
@@ -3893,7 +4242,7 @@ impl App {
             }
 
             actions = actions.push(with_tip(
-                button(text(s.remove).size(11))
+                button(text(s.remove).size(12))
                     .on_press_maybe(
                         (!self.cf_deploying)
                             .then(|| Message::PromptRemoveInstance(inst.name.clone())),
@@ -3909,7 +4258,7 @@ impl App {
                     column![
                         title_row,
                         text(&inst.base_url)
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                     ]
                     .spacing(4),
@@ -3928,12 +4277,12 @@ impl App {
                     confirm_col = confirm_col
                         .push(
                             row![
-                                button(text(s.remove_local_only_btn).size(11))
+                                button(text(s.remove_local_only_btn).size(12))
                                     .on_press(Message::RemoveInstance(inst.name.clone()))
                                     .padding([6, 12])
                                     .style(secondary_btn),
                                 text(s.remove_local_only_hint)
-                                    .size(11)
+                                    .size(12)
                                     .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                             ]
                             .spacing(10)
@@ -3942,7 +4291,7 @@ impl App {
                         .push(rule::horizontal(1))
                         .push(
                             text(s.remove_cf_danger_title)
-                                .size(12)
+                                .size(14)
                                 .color(Color::from_rgb8(0xF8, 0x71, 0x71)),
                         )
                         .push(
@@ -3952,30 +4301,30 @@ impl App {
                                 cf_meta.d1_database_name,
                                 cf_meta.r2_bucket_name
                             ))
-                            .size(11)
+                            .size(12)
                             .color(Color::from_rgb8(0xB8, 0xBE, 0xCB)),
                         )
                         .push(
                             text(s.remove_cf_type_name)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
                         )
                         .push(
                             row![
                                 text_input(&inst.name, &self.inst_remove_confirm_input)
                                     .on_input(Message::RemoveConfirmInputChanged)
-                                    .size(12)
+                                    .size(14)
                                     .padding([6, 10])
                                     .width(Length::Fixed(220.0))
                                     .style(clean_input),
-                                button(text(s.remove_cf_confirm_btn).size(11))
+                                button(text(s.remove_cf_confirm_btn).size(12))
                                     .on_press_maybe(
                                         (exact_match && !self.cf_deploying)
                                             .then(|| Message::CfStartDestroy(inst.name.clone())),
                                     )
                                     .padding([6, 12])
                                     .style(danger_btn),
-                                button(text(s.cancel_btn).size(11))
+                                button(text(s.cancel_btn).size(12))
                                     .on_press(Message::CancelRemoveInstance)
                                     .padding([6, 12])
                                     .style(secondary_btn),
@@ -3987,16 +4336,16 @@ impl App {
                     confirm_col = confirm_col
                         .push(
                             text(s.remove_manual_confirm)
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(0xD4, 0xD7, 0xDF)),
                         )
                         .push(
                             row![
-                                button(text(s.remove_local_only_btn).size(11))
+                                button(text(s.remove_local_only_btn).size(12))
                                     .on_press(Message::RemoveInstance(inst.name.clone()))
                                     .padding([6, 12])
                                     .style(danger_btn),
-                                button(text(s.cancel_btn).size(11))
+                                button(text(s.cancel_btn).size(12))
                                     .on_press(Message::CancelRemoveInstance)
                                     .padding([6, 12])
                                     .style(secondary_btn),
@@ -4044,9 +4393,20 @@ impl App {
     fn view_settings(&self) -> Element<'_, Message> {
         let s = strings(self.config.language);
 
-        let ffmpeg_summary = match &self.ffmpeg_bins {
-            Some(b) => format!("{} ({:?}) — {}", b.version, b.source, b.ffmpeg.display()),
-            None => s.ffmpeg_missing.to_string(),
+        // --- FFmpeg status badge & details ---
+        let ffmpeg_badge: Element<'_, Message> = if self.ffmpeg_detecting {
+            status_badge(s.bin_status_detecting, BadgeTone::Amber)
+        } else if let Some(b) = &self.ffmpeg_bins {
+            let src = match b.source {
+                FfmpegSource::Custom => s.bin_source_custom,
+                FfmpegSource::Managed | FfmpegSource::System => s.bin_source_managed,
+            };
+            status_badge(
+                format!("✓ {} — {} ({src})", s.bin_status_installed, b.version),
+                BadgeTone::Green,
+            )
+        } else {
+            status_badge(format!("✗ {}", s.bin_status_missing), BadgeTone::Red)
         };
 
         let enc_list: String = self
@@ -4056,130 +4416,329 @@ impl App {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let ffmpeg_card = container(
-            column![
-                text(s.ffmpeg_section)
-                    .size(14)
-                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                text(ffmpeg_summary)
-                    .size(11)
-                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
-                text(format!("Encoders: {enc_list}"))
-                    .size(11)
-                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                row![
-                    button(text(s.ffmpeg_download).size(12))
+        let mut ffmpeg_actions = row![].spacing(8).align_y(Alignment::Center);
+        if self.ffmpeg_bins.is_none() {
+            ffmpeg_actions = ffmpeg_actions.push(
+                button(text(s.ffmpeg_download).size(14))
+                    .on_press_maybe(
+                        (!self.ffmpeg_downloading && !self.ffmpeg_detecting)
+                            .then_some(Message::StartFfmpegDownload),
+                    )
+                    .padding([6, 12])
+                    .style(primary_btn),
+            );
+        } else {
+            let ff_update_available = self
+                .ffmpeg_update_info
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .filter(|info| info.update_available);
+            if let Some(info) = ff_update_available {
+                ffmpeg_actions = ffmpeg_actions.push(
+                    button(text(format!("{} ({})", s.bin_update_to, info.latest_label)).size(14))
                         .on_press_maybe(
-                            (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload)
+                            (!self.ffmpeg_downloading).then_some(Message::StartFfmpegDownload),
                         )
                         .padding([6, 12])
-                        .style(if self.ffmpeg_bins.is_none() {
-                            primary_btn
-                        } else {
-                            secondary_btn
-                        }),
-                    button(text(s.ffmpeg_redetect).size(12))
-                        .on_press(Message::RedetectFfmpeg)
+                        .style(primary_btn),
+                );
+            } else {
+                let check_label = if self.ffmpeg_checking_update {
+                    s.bin_checking_update
+                } else {
+                    s.bin_check_update
+                };
+                ffmpeg_actions = ffmpeg_actions.push(
+                    button(text(check_label).size(14))
+                        .on_press_maybe(
+                            (!self.ffmpeg_checking_update && !self.ffmpeg_downloading)
+                                .then_some(Message::CheckFfmpegUpdate),
+                        )
                         .padding([6, 12])
                         .style(secondary_btn),
-                    text(&self.ffmpeg_download_status)
-                        .size(11)
-                        .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                text(s.custom_ffmpeg_label)
-                    .size(11)
+                );
+            }
+        }
+        ffmpeg_actions = ffmpeg_actions.push(
+            button(
+                text(if self.ffmpeg_detecting {
+                    s.bin_redetecting
+                } else {
+                    s.ffmpeg_redetect
+                })
+                .size(14),
+            )
+            .on_press_maybe((!self.ffmpeg_detecting).then_some(Message::RedetectFfmpeg))
+            .padding([6, 12])
+            .style(secondary_btn),
+        );
+
+        if !self.ffmpeg_download_status.is_empty() {
+            ffmpeg_actions = ffmpeg_actions.push(
+                text(&self.ffmpeg_download_status)
+                    .size(12)
+                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+            );
+        } else if let Some(res) = &self.ffmpeg_update_info {
+            match res {
+                Ok(info) if !info.update_available => {
+                    ffmpeg_actions = ffmpeg_actions.push(
+                        text(format!("✓ {}", s.bin_up_to_date))
+                            .size(12)
+                            .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
+                    );
+                }
+                Err(err) => {
+                    ffmpeg_actions = ffmpeg_actions
+                        .push(text(err).size(12).color(Color::from_rgb8(0xF8, 0x71, 0x71)));
+                }
+                _ => {}
+            }
+        } else if let Some((ok, msg)) = &self.ffmpeg_detect_feedback {
+            ffmpeg_actions = ffmpeg_actions.push(text(msg).size(12).color(if *ok {
+                Color::from_rgb8(0x34, 0xD3, 0x99)
+            } else {
+                Color::from_rgb8(0xF8, 0x71, 0x71)
+            }));
+        }
+
+        let mut ffmpeg_col = column![
+            row![
+                text(s.ffmpeg_section)
+                    .size(16)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                Space::new().width(Length::Fill),
+                ffmpeg_badge,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(9);
+        if let Some(b) = &self.ffmpeg_bins {
+            ffmpeg_col = ffmpeg_col.push(
+                text(b.ffmpeg.display().to_string())
+                    .size(12)
+                    .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
+            );
+            ffmpeg_col = ffmpeg_col.push(
+                text(format!("Encoders: {enc_list}"))
+                    .size(12)
                     .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+            );
+        }
+        ffmpeg_col = ffmpeg_col.push(ffmpeg_actions);
+        ffmpeg_col = ffmpeg_col.push(
+            button(
+                text(format!(
+                    "{} {}",
+                    if self.show_custom_ffmpeg {
+                        "▾"
+                    } else {
+                        "▸"
+                    },
+                    s.bin_custom_path_toggle
+                ))
+                .size(12),
+            )
+            .on_press(Message::ToggleCustomFfmpeg)
+            .padding([3, 6])
+            .style(footer_link_btn),
+        );
+        if self.show_custom_ffmpeg {
+            ffmpeg_col = ffmpeg_col.push(
                 row![
-                    text_input("/usr/bin/ffmpeg", &self.custom_ffmpeg_input)
+                    text_input(s.ffmpeg_path_placeholder, &self.custom_ffmpeg_input)
                         .on_input(Message::CustomFfmpegChanged)
-                        .size(12)
+                        .on_submit(Message::SaveSettings)
+                        .size(14)
                         .padding([7, 10])
                         .style(clean_input),
-                    button(text(s.save_settings).size(12))
+                    button(text(s.save_settings).size(14))
                         .on_press(Message::SaveSettings)
                         .padding([7, 12])
                         .style(secondary_btn),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(9),
-        )
-        .padding(16)
-        .width(Length::Fill)
-        .style(surface_box);
+            );
+        }
 
-        let ytdlp_summary = match &self.ytdlp_bin {
-            Some(b) => format!("{} ({:?}) — {}", b.version, b.source, b.path.display()),
-            None => s.ytdlp_missing.to_string(),
+        let ffmpeg_card = container(ffmpeg_col)
+            .padding(16)
+            .width(Length::Fill)
+            .style(surface_box);
+
+        // --- yt-dlp status badge & details ---
+        let ytdlp_badge: Element<'_, Message> = if self.ytdlp_detecting {
+            status_badge(s.bin_status_detecting, BadgeTone::Amber)
+        } else if let Some(b) = &self.ytdlp_bin {
+            let src = match b.source {
+                YtdlpSource::Custom => s.bin_source_custom,
+                YtdlpSource::Managed | YtdlpSource::System => s.bin_source_managed,
+            };
+            status_badge(
+                format!("✓ {} — {} ({src})", s.bin_status_installed, b.version),
+                BadgeTone::Green,
+            )
+        } else {
+            status_badge(format!("✗ {}", s.bin_status_missing), BadgeTone::Red)
         };
 
-        let ytdlp_card = container(
-            column![
-                text(s.ytdlp_section)
-                    .size(14)
-                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
-                text(ytdlp_summary)
-                    .size(11)
-                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
-                row![
-                    button(text(s.ytdlp_download).size(12))
+        let mut ytdlp_actions = row![].spacing(8).align_y(Alignment::Center);
+        if self.ytdlp_bin.is_none() {
+            ytdlp_actions = ytdlp_actions.push(
+                button(text(s.ytdlp_download).size(14))
+                    .on_press_maybe(
+                        (!self.ytdlp_downloading && !self.ytdlp_detecting)
+                            .then_some(Message::StartYtdlpDownload),
+                    )
+                    .padding([6, 12])
+                    .style(primary_btn),
+            );
+        } else {
+            let yt_update_available = self
+                .ytdlp_update_info
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .filter(|info| info.update_available);
+            if let Some(info) = yt_update_available {
+                ytdlp_actions = ytdlp_actions.push(
+                    button(
+                        text(format!("{} (v{})", s.bin_update_to, info.latest_version)).size(14),
+                    )
+                    .on_press_maybe(
+                        (!self.ytdlp_downloading).then_some(Message::StartYtdlpDownload),
+                    )
+                    .padding([6, 12])
+                    .style(primary_btn),
+                );
+            } else {
+                let check_label = if self.ytdlp_checking_update {
+                    s.bin_checking_update
+                } else {
+                    s.bin_check_update
+                };
+                ytdlp_actions = ytdlp_actions.push(
+                    button(text(check_label).size(14))
                         .on_press_maybe(
-                            (!self.ytdlp_downloading).then_some(Message::StartYtdlpDownload)
+                            (!self.ytdlp_checking_update && !self.ytdlp_downloading)
+                                .then_some(Message::CheckYtdlpUpdate),
                         )
                         .padding([6, 12])
-                        .style(if self.ytdlp_bin.is_none() {
-                            primary_btn
-                        } else {
-                            secondary_btn
-                        }),
-                    button(text(s.ffmpeg_redetect).size(12))
-                        .on_press(Message::RedetectYtdlp)
-                        .padding([6, 12])
                         .style(secondary_btn),
-                    text(&self.ytdlp_download_status)
-                        .size(11)
-                        .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                text(s.custom_ytdlp_label)
-                    .size(11)
-                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                );
+            }
+        }
+        ytdlp_actions = ytdlp_actions.push(
+            button(
+                text(if self.ytdlp_detecting {
+                    s.bin_redetecting
+                } else {
+                    s.ffmpeg_redetect
+                })
+                .size(14),
+            )
+            .on_press_maybe((!self.ytdlp_detecting).then_some(Message::RedetectYtdlp))
+            .padding([6, 12])
+            .style(secondary_btn),
+        );
+
+        if !self.ytdlp_download_status.is_empty() {
+            ytdlp_actions = ytdlp_actions.push(
+                text(&self.ytdlp_download_status)
+                    .size(12)
+                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+            );
+        } else if let Some(res) = &self.ytdlp_update_info {
+            match res {
+                Ok(info) if !info.update_available => {
+                    ytdlp_actions = ytdlp_actions.push(
+                        text(format!("✓ {}", s.bin_up_to_date))
+                            .size(12)
+                            .color(Color::from_rgb8(0x34, 0xD3, 0x99)),
+                    );
+                }
+                Err(err) => {
+                    ytdlp_actions = ytdlp_actions
+                        .push(text(err).size(12).color(Color::from_rgb8(0xF8, 0x71, 0x71)));
+                }
+                _ => {}
+            }
+        } else if let Some((ok, msg)) = &self.ytdlp_detect_feedback {
+            ytdlp_actions = ytdlp_actions.push(text(msg).size(12).color(if *ok {
+                Color::from_rgb8(0x34, 0xD3, 0x99)
+            } else {
+                Color::from_rgb8(0xF8, 0x71, 0x71)
+            }));
+        }
+
+        let mut ytdlp_col = column![
+            row![
+                text(s.ytdlp_section)
+                    .size(16)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                Space::new().width(Length::Fill),
+                ytdlp_badge,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(9);
+        if let Some(b) = &self.ytdlp_bin {
+            ytdlp_col = ytdlp_col.push(
+                text(b.path.display().to_string())
+                    .size(12)
+                    .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
+            );
+        }
+        ytdlp_col = ytdlp_col.push(ytdlp_actions);
+        ytdlp_col = ytdlp_col.push(
+            button(
+                text(format!(
+                    "{} {}",
+                    if self.show_custom_ytdlp { "▾" } else { "▸" },
+                    s.bin_custom_path_toggle
+                ))
+                .size(12),
+            )
+            .on_press(Message::ToggleCustomYtdlp)
+            .padding([3, 6])
+            .style(footer_link_btn),
+        );
+        if self.show_custom_ytdlp {
+            ytdlp_col = ytdlp_col.push(
                 row![
-                    text_input("/usr/bin/yt-dlp", &self.custom_ytdlp_input)
+                    text_input(s.ytdlp_path_placeholder, &self.custom_ytdlp_input)
                         .on_input(Message::CustomYtdlpChanged)
-                        .size(12)
+                        .on_submit(Message::SaveSettings)
+                        .size(14)
                         .padding([7, 10])
                         .style(clean_input),
-                    button(text(s.save_settings).size(12))
+                    button(text(s.save_settings).size(14))
                         .on_press(Message::SaveSettings)
                         .padding([7, 12])
                         .style(secondary_btn),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(9),
-        )
-        .padding(16)
-        .width(Length::Fill)
-        .style(surface_box);
+            );
+        }
+
+        let ytdlp_card = container(ytdlp_col)
+            .padding(16)
+            .width(Length::Fill)
+            .style(surface_box);
 
         let is_auto = self.config.hw_accel == HwAccelPreference::Auto;
         let hw_card = container(
             column![
                 text(s.hw_section)
-                    .size(14)
+                    .size(16)
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 row![
-                    button(text(s.hw_auto).size(12))
+                    button(text(s.hw_auto).size(14))
                         .on_press(Message::SelectHwPref(HwAccelPreference::Auto))
                         .padding([6, 12])
                         .style(if is_auto { primary_btn } else { secondary_btn }),
-                    button(text(s.hw_cpu_only).size(12))
+                    button(text(s.hw_cpu_only).size(14))
                         .on_press(Message::SelectHwPref(HwAccelPreference::CpuOnly))
                         .padding([6, 12])
                         .style(if !is_auto { primary_btn } else { secondary_btn }),
@@ -4193,10 +4752,38 @@ impl App {
         .width(Length::Fill)
         .style(surface_box);
 
+        let current_scale = clamp_ui_scale(self.config.ui_scale);
+        let mut scale_btns = row![].spacing(6).align_y(Alignment::Center);
+        for &preset in UI_SCALE_PRESETS {
+            let pct = (preset * 100.0).round() as u32;
+            let active = (current_scale - preset).abs() < 0.015;
+            scale_btns = scale_btns.push(
+                button(text(format!("{pct} %")).size(14))
+                    .on_press(Message::SetUiScale(preset))
+                    .padding([6, 12])
+                    .style(if active { primary_btn } else { secondary_btn }),
+            );
+        }
+        let scale_card = container(
+            column![
+                text(s.ui_scale_section)
+                    .size(16)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                scale_btns,
+                text(s.ui_scale_hint)
+                    .size(12)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+            ]
+            .spacing(8),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(surface_box);
+
         let lang_card = container(
             row![
                 text(s.language_section)
-                    .size(14)
+                    .size(16)
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 Space::new().width(Length::Fill),
                 button(
@@ -4204,7 +4791,7 @@ impl App {
                         Language::Fr => "Français → English",
                         Language::En => "English → Français",
                     })
-                    .size(12)
+                    .size(14)
                 )
                 .on_press(Message::ToggleLanguage)
                 .padding([6, 12])
@@ -4223,33 +4810,33 @@ impl App {
         let debug_card = container(
             column![
                 text(s.debug_section)
-                    .size(14)
+                    .size(16)
                     .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
                 checkbox(self.config.debug_log_to_file)
                     .label(s.debug_toggle_label)
                     .on_toggle(Message::ToggleDebugLog)
                     .size(16)
-                    .text_size(12),
+                    .text_size(14),
                 text(s.debug_hint)
-                    .size(11)
+                    .size(12)
                     .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
                 text(log_path_display)
-                    .size(11)
+                    .size(12)
                     .color(Color::from_rgb8(0x7C, 0x83, 0x94)),
                 row![
-                    button(text(s.debug_open_folder).size(12))
+                    button(text(s.debug_open_folder).size(14))
                         .on_press(Message::OpenLogsFolder)
                         .padding([6, 12])
                         .style(secondary_btn),
-                    button(text(s.debug_clear_log).size(12))
+                    button(text(s.debug_clear_log).size(14))
                         .on_press(Message::ClearLogFile)
                         .padding([6, 12])
                         .style(secondary_btn),
-                    button(text(s.check_updates).size(12))
+                    button(text(s.check_updates).size(14))
                         .on_press_maybe((!self.checking_updates).then_some(Message::CheckUpdates))
                         .padding([6, 12])
                         .style(secondary_btn),
-                    button(text(s.report_bug).size(12))
+                    button(text(s.report_bug).size(14))
                         .on_press(Message::ToggleBugReport)
                         .padding([6, 12])
                         .style(secondary_btn),
@@ -4262,14 +4849,24 @@ impl App {
         .width(Length::Fill)
         .style(surface_box);
 
-        scrollable(column![ffmpeg_card, ytdlp_card, hw_card, debug_card, lang_card].spacing(12))
-            .height(Length::Fill)
-            .into()
+        scrollable(
+            column![
+                ffmpeg_card,
+                ytdlp_card,
+                hw_card,
+                scale_card,
+                debug_card,
+                lang_card
+            ]
+            .spacing(12),
+        )
+        .height(Length::Fill)
+        .into()
     }
 }
 
 fn tab_btn(label: &str, active: bool, target: Tab) -> Element<'_, Message> {
-    button(text(label).size(12))
+    button(text(label).size(14))
         .on_press(Message::SwitchTab(target))
         .padding([6, 12])
         .style(move |_theme, status| {
@@ -4407,7 +5004,7 @@ fn clean_input(_theme: &Theme, status: text_input::Status) -> text_input::Style 
             radius: 6.0.into(),
         },
         icon: Color::from_rgb8(0x8C, 0x93, 0xA3),
-        placeholder: Color::from_rgb8(0x63, 0x6A, 0x7A),
+        placeholder: Color::from_rgb8(0x4B, 0x52, 0x63),
         value: Color::from_rgb8(0xEC, 0xEE, 0xF2),
         selection: Color::from_rgb8(0x2E, 0x3A, 0x52),
     }
@@ -4453,10 +5050,10 @@ fn action_banner<'a>(
 ) -> Element<'a, Message> {
     let mut left = column![
         text(title)
-            .size(12)
+            .size(14)
             .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
         text(body)
-            .size(11)
+            .size(12)
             .color(Color::from_rgb8(0xE5, 0xD3, 0xA8)),
     ]
     .spacing(3)
@@ -4465,12 +5062,12 @@ fn action_banner<'a>(
     if !status.is_empty() {
         left = left.push(
             text(status)
-                .size(11)
+                .size(12)
                 .color(Color::from_rgb8(0xF5, 0x9E, 0x0B)),
         );
     }
 
-    let cta = button(text(cta_label).size(11))
+    let cta = button(text(cta_label).size(12))
         .on_press_maybe(action)
         .padding([6, 12])
         .style(primary_btn);
@@ -4521,7 +5118,7 @@ fn with_tip<'a>(
 ) -> Element<'a, Message> {
     tooltip(
         content,
-        container(text(tip).size(11).color(Color::from_rgb8(0xEC, 0xEE, 0xF2)))
+        container(text(tip).size(12).color(Color::from_rgb8(0xEC, 0xEE, 0xF2)))
             .padding([6, 10])
             .max_width(300)
             .style(tooltip_box),
@@ -4646,4 +5243,207 @@ fn slugify_worker_name(input: &str) -> String {
     } else {
         slug
     }
+}
+
+fn detect_ffmpeg_task(config: AppConfig, manual: bool) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let bins = locate_ffmpeg(&config);
+                let hw = bins
+                    .as_ref()
+                    .map(detect_hw_encoders)
+                    .unwrap_or_else(|| vec![HwEncoder::Cpu]);
+                (bins, hw)
+            })
+            .await
+            .unwrap_or_else(|_| (None, vec![HwEncoder::Cpu]))
+        },
+        move |(bins, hw)| Message::FfmpegDetected(bins, hw, manual),
+    )
+}
+
+fn detect_hw_task(bins: FfmpegBins) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || detect_hw_encoders(&bins))
+                .await
+                .unwrap_or_else(|_| vec![HwEncoder::Cpu])
+        },
+        Message::HwEncodersDetected,
+    )
+}
+
+fn detect_ytdlp_task(config: AppConfig, manual: bool) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || locate_ytdlp(&config))
+                .await
+                .unwrap_or(None)
+        },
+        move |bin| Message::YtdlpDetected(bin, manual),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum BadgeTone {
+    Green,
+    Amber,
+    Red,
+}
+
+fn status_badge<'a>(label: impl Into<String>, tone: BadgeTone) -> Element<'a, Message> {
+    let (fg, bg, border) = match tone {
+        BadgeTone::Green => (
+            Color::from_rgb8(0x6E, 0xE7, 0xB7),
+            Color::from_rgb8(0x12, 0x2B, 0x22),
+            Color::from_rgb8(0x1E, 0x4D, 0x3B),
+        ),
+        BadgeTone::Amber => (
+            Color::from_rgb8(0xFC, 0xD3, 0x4D),
+            Color::from_rgb8(0x2B, 0x22, 0x10),
+            Color::from_rgb8(0x52, 0x3E, 0x18),
+        ),
+        BadgeTone::Red => (
+            Color::from_rgb8(0xFC, 0xA5, 0xA5),
+            Color::from_rgb8(0x2B, 0x15, 0x18),
+            Color::from_rgb8(0x52, 0x22, 0x28),
+        ),
+    };
+    container(text(label.into()).size(12).color(fg))
+        .padding([4, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 99.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn win_ctrl_btn(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x23, 0x28, 0x35))),
+        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x2E, 0x34, 0x45))),
+        _ => None,
+    };
+    button::Style {
+        background: bg,
+        text_color: Color::from_rgb8(0xC7, 0xCC, 0xD6),
+        border: Border {
+            radius: 5.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn win_close_btn(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0xDC, 0x26, 0x26))),
+        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0xB9, 0x1C, 0x1C))),
+        _ => None,
+    };
+    button::Style {
+        background: bg,
+        text_color: Color::from_rgb8(0xE5, 0xE7, 0xEB),
+        border: Border {
+            radius: 5.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn resize_handle<'a>(
+    w: Length,
+    h: Length,
+    dir: window::Direction,
+    cursor: mouse::Interaction,
+) -> Element<'a, Message> {
+    mouse_area(Space::new().width(w).height(h))
+        .on_press(Message::WindowDragResize(dir))
+        .interaction(cursor)
+        .into()
+}
+
+fn wrap_with_frameless_resize<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let edge = 5.0;
+    let corner = 8.0;
+
+    let top = row![
+        resize_handle(
+            Length::Fixed(corner),
+            Length::Fixed(edge),
+            window::Direction::NorthWest,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+        resize_handle(
+            Length::Fill,
+            Length::Fixed(edge),
+            window::Direction::North,
+            mouse::Interaction::ResizingVertically,
+        ),
+        resize_handle(
+            Length::Fixed(corner),
+            Length::Fixed(edge),
+            window::Direction::NorthEast,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+    ];
+
+    let middle = row![
+        resize_handle(
+            Length::Fixed(edge),
+            Length::Fill,
+            window::Direction::West,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+        container(content).width(Length::Fill).height(Length::Fill),
+        resize_handle(
+            Length::Fixed(edge),
+            Length::Fill,
+            window::Direction::East,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+    ]
+    .height(Length::Fill);
+
+    let bottom = row![
+        resize_handle(
+            Length::Fixed(corner),
+            Length::Fixed(edge),
+            window::Direction::SouthWest,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+        resize_handle(
+            Length::Fill,
+            Length::Fixed(edge),
+            window::Direction::South,
+            mouse::Interaction::ResizingVertically,
+        ),
+        resize_handle(
+            Length::Fixed(corner),
+            Length::Fixed(edge),
+            window::Direction::SouthEast,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+    ];
+
+    container(column![top, middle, bottom].height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x0B, 0x0C, 0x0F))),
+            border: Border {
+                color: Color::from_rgb8(0x25, 0x29, 0x34),
+                width: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
 }
