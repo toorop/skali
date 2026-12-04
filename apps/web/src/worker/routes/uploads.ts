@@ -7,6 +7,7 @@ import * as schema from '../db/schema';
 import type { AppBindings } from '../env';
 import { hmacSha256Base64Url, nowSec, randomId, slugify, verifyHmacSha256Base64Url } from '../lib/crypto';
 import { requireScope } from '../middleware/guards';
+import { STANDARD_DOWNLOAD_REL_PATH } from '../services/download';
 import {
   buildR2Key,
   deleteAllR2VideoObjects,
@@ -86,6 +87,7 @@ uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUpload
     autoThumbnailsJson: JSON.stringify(safeAutoThumbs.map((p) => `${r2Prefix}/${p}`)),
     allowComments: true,
     allowEmbed: true,
+    allowDownload: false,
     mediaVersion: 1,
     createdAt: now,
     updatedAt: now,
@@ -142,6 +144,8 @@ uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUpload
         videoId,
         r2Prefix,
         uploadMode: hasR2S3Credentials(c.env) ? 'r2_presigned' : 'worker_direct',
+        supportsDownload: true,
+        supportsMultipart: true,
       },
     },
     201,
@@ -279,6 +283,146 @@ uploadRoutes.put('/:videoId/direct/*', async (c) => {
   return c.body(null, 200);
 });
 
+const multipartCreateSchema = z.object({
+  path: z.string().min(1).max(200),
+  contentType: z.string().max(120).optional(),
+});
+
+/**
+ * Initiates an R2 multipart upload via the Worker's R2 binding so large files
+ * (such as `download/video.mp4` for multi-GB films) upload cleanly in small chunks
+ * without requiring R2 S3 credentials or hitting Worker request body limits.
+ */
+uploadRoutes.post(
+  '/:videoId/multipart/create',
+  requireScope('upload'),
+  zValidator('json', multipartCreateSchema),
+  async (c) => {
+    const videoId = c.req.param('videoId');
+    const { path, contentType: requestedType } = c.req.valid('json');
+    const db = c.get('db');
+
+    const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+    if (!video) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+    }
+
+    const safePath = sanitizeRelativeMediaPath(path);
+    if (!safePath) {
+      return c.json({ error: { code: 'INVALID_PATH', message: `Invalid media path: ${path}` } }, 400);
+    }
+
+    const contentType = requestedType || guessMediaContentType(safePath);
+    const r2Key = buildR2Key(videoId, safePath);
+    const mpu = await c.env.MEDIA_BUCKET.createMultipartUpload(r2Key, {
+      httpMetadata: { contentType },
+    });
+
+    return c.json({ data: { uploadId: mpu.uploadId, path: safePath, contentType } }, 201);
+  },
+);
+
+uploadRoutes.put('/:videoId/multipart/part', requireScope('upload'), async (c) => {
+  const videoId = c.req.param('videoId');
+  const rawPath = c.req.query('path') ?? '';
+  const uploadId = c.req.query('uploadId') ?? '';
+  const partNumber = Number.parseInt(c.req.query('partNumber') ?? '', 10);
+
+  if (!uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10_000) {
+    return c.json(
+      { error: { code: 'BAD_REQUEST', message: 'Missing or invalid uploadId / partNumber' } },
+      400,
+    );
+  }
+
+  const safePath = sanitizeRelativeMediaPath(rawPath);
+  if (!safePath) {
+    return c.json({ error: { code: 'INVALID_PATH', message: 'Invalid media path' } }, 400);
+  }
+
+  const db = c.get('db');
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const r2Key = buildR2Key(videoId, safePath);
+  const body = await c.req.arrayBuffer();
+  const mpu = c.env.MEDIA_BUCKET.resumeMultipartUpload(r2Key, uploadId);
+  const uploaded = await mpu.uploadPart(partNumber, body);
+
+  return c.json({ data: { partNumber: uploaded.partNumber, etag: uploaded.etag } });
+});
+
+const multipartCompleteSchema = z.object({
+  path: z.string().min(1).max(200),
+  uploadId: z.string().min(1).max(512),
+  parts: z
+    .array(
+      z.object({
+        partNumber: z.number().int().min(1).max(10_000),
+        etag: z.string().min(1).max(256),
+      }),
+    )
+    .min(1)
+    .max(10_000),
+});
+
+uploadRoutes.post(
+  '/:videoId/multipart/complete',
+  requireScope('upload'),
+  zValidator('json', multipartCompleteSchema),
+  async (c) => {
+    const videoId = c.req.param('videoId');
+    const { path, uploadId, parts } = c.req.valid('json');
+    const db = c.get('db');
+
+    const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+    if (!video) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+    }
+
+    const safePath = sanitizeRelativeMediaPath(path);
+    if (!safePath) {
+      return c.json({ error: { code: 'INVALID_PATH', message: 'Invalid media path' } }, 400);
+    }
+
+    const r2Key = buildR2Key(videoId, safePath);
+    const mpu = c.env.MEDIA_BUCKET.resumeMultipartUpload(r2Key, uploadId);
+    const sortedParts = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+    const completed = await mpu.complete(sortedParts);
+
+    return c.json({ data: { path: safePath, size: completed.size } });
+  },
+);
+
+const multipartAbortSchema = z.object({
+  path: z.string().min(1).max(200),
+  uploadId: z.string().min(1).max(512),
+});
+
+uploadRoutes.post(
+  '/:videoId/multipart/abort',
+  requireScope('upload'),
+  zValidator('json', multipartAbortSchema),
+  async (c) => {
+    const videoId = c.req.param('videoId');
+    const { path, uploadId } = c.req.valid('json');
+    const safePath = sanitizeRelativeMediaPath(path);
+    if (!safePath) {
+      return c.json({ error: { code: 'INVALID_PATH', message: 'Invalid media path' } }, 400);
+    }
+
+    const r2Key = buildR2Key(videoId, safePath);
+    try {
+      await c.env.MEDIA_BUCKET.resumeMultipartUpload(r2Key, uploadId).abort();
+    } catch {
+      // Best-effort abort cleanup
+    }
+    return c.json({ data: { ok: true } });
+  },
+);
+
 const completeUploadSchema = z
   .object({
     sizeBytes: z.number().int().min(0).optional(),
@@ -335,6 +479,9 @@ uploadRoutes.post(
     const spriteKey = `${r2Prefix}/sprite/sprite.vtt`;
     const spriteHead = await c.env.MEDIA_BUCKET.head(spriteKey);
 
+    const downloadKey = `${r2Prefix}/${STANDARD_DOWNLOAD_REL_PATH}`;
+    const downloadHead = await c.env.MEDIA_BUCKET.head(downloadKey);
+
     const rawPreferred = body?.preferredThumbnail
       ? sanitizeRelativeMediaPath(body.preferredThumbnail)
       : null;
@@ -353,6 +500,8 @@ uploadRoutes.post(
         uploadStatus: 'ready',
         hlsMasterKey: masterKey,
         spriteVttKey: spriteHead ? spriteKey : null,
+        downloadKey: downloadHead ? downloadKey : null,
+        downloadSizeBytes: downloadHead ? downloadHead.size : null,
         selectedThumbnailKey,
         autoThumbnailsJson: JSON.stringify(autoThumbs),
         sizeBytes: body?.sizeBytes ?? video.sizeBytes,
