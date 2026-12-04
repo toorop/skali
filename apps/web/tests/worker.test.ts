@@ -2,6 +2,7 @@ import { env, SELF } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import initialMigrationSql from '../migrations/0001_initial.sql?raw';
 import viewsMigrationSql from '../migrations/0002_video_views.sql?raw';
+import downloadMigrationSql from '../migrations/0003_video_download.sql?raw';
 import { createAuthToken, ensureAdminBootstrap } from '../src/worker/services/auth';
 import { drizzle } from 'drizzle-orm/d1';
 import * as schema from '../src/worker/db/schema';
@@ -10,7 +11,7 @@ import type { Env } from '../src/worker/env';
 const testEnv = env as unknown as Env;
 
 async function applyMigrations() {
-  for (const sql of [initialMigrationSql, viewsMigrationSql]) {
+  for (const sql of [initialMigrationSql, viewsMigrationSql, downloadMigrationSql]) {
     const withoutComments = sql
       .split(/\r?\n/)
       .filter((line) => !line.trim().startsWith('--'))
@@ -528,5 +529,316 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     });
     expect(delRes.status).toBe(200);
     expect(await testEnv.MEDIA_BUCKET.head(`videos/${videoId}/hls/master.m3u8`)).toBeNull();
+  });
+
+  it('enforces download ACL, zero-cookie invariant, legacy HLS fallback and multipart standard MP4 with Range', async () => {
+    const dlKeyRes = await SELF.fetch('http://localhost/api/admin/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Download Test Desktop' }),
+    });
+    expect(dlKeyRes.status).toBe(201);
+    const dlApiKey = (
+      (await dlKeyRes.json()) as { data: { apiKey: { rawKey: string } } }
+    ).data.apiKey.rawKey;
+
+    // 1. Legacy HLS-only video (no download/video.mp4): v1 (1080p) is higher quality than v0 (720p)
+    const legacyInit = await SELF.fetch('http://localhost/api/uploads/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({
+        title: "Film d'été : Bretagne",
+        durationSec: 18,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+      }),
+    });
+    expect(legacyInit.status).toBe(201);
+    const legacyInitJson = (await legacyInit.json()) as {
+      data: { videoId: string; supportsDownload: boolean; supportsMultipart: boolean };
+    };
+    expect(legacyInitJson.data.supportsDownload).toBe(true);
+    expect(legacyInitJson.data.supportsMultipart).toBe(true);
+    const legacyId = legacyInitJson.data.videoId;
+
+    const legacyFiles: Record<string, string> = {
+      'hls/master.m3u8': [
+        '#EXTM3U',
+        '#EXT-X-VERSION:7',
+        '#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1280x720',
+        'v0/playlist.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080',
+        'v1/playlist.m3u8',
+      ].join('\n'),
+      'hls/v0/playlist.m3u8': '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\nseg_00000.m4s\n#EXT-X-ENDLIST\n',
+      'hls/v0/init.mp4': 'LOW_INIT|',
+      'hls/v0/seg_00000.m4s': 'LOW_SEG0',
+      'hls/v1/playlist.m3u8': [
+        '#EXTM3U',
+        '#EXT-X-MAP:URI="init.mp4"',
+        '#EXTINF:6.0,',
+        'seg_00000.m4s',
+        '#EXTINF:6.0,',
+        'seg_00001.m4s',
+        '#EXT-X-ENDLIST',
+      ].join('\n'),
+      'hls/v1/init.mp4': 'INIT_1080P|',
+      'hls/v1/seg_00000.m4s': 'SEG0_1080P|',
+      'hls/v1/seg_00001.m4s': 'SEG1_1080P',
+    };
+
+    const legacyPresign = await SELF.fetch(`http://localhost/api/uploads/${legacyId}/presign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({ files: Object.keys(legacyFiles).map((path) => ({ path })) }),
+    });
+    expect(legacyPresign.status).toBe(200);
+    const legacyUrls = (
+      (await legacyPresign.json()) as {
+        data: { urls: Array<{ path: string; putUrl: string; contentType: string }> };
+      }
+    ).data.urls;
+
+    for (const u of legacyUrls) {
+      const putRes = await SELF.fetch(
+        u.putUrl.replace('http://localhost:5173', 'http://localhost'),
+        { method: 'PUT', headers: { 'Content-Type': u.contentType }, body: legacyFiles[u.path]! },
+      );
+      expect(putRes.status).toBe(200);
+    }
+
+    const legacyComplete = await SELF.fetch(`http://localhost/api/uploads/${legacyId}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({}),
+    });
+    expect(legacyComplete.status).toBe(200);
+
+    // Publish as public (allowDownload defaults to false!)
+    await SELF.fetch(`http://localhost/api/admin/videos/${legacyId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ visibility: 'public' }),
+    });
+
+    // Anonymous cannot download while allowDownload=false, and receives zero cookies
+    const anonLockedRes = await SELF.fetch(`http://localhost/api/videos/${legacyId}/playback`, {
+      method: 'POST',
+    });
+    expect(anonLockedRes.status).toBe(200);
+    expect(anonLockedRes.headers.get('set-cookie')).toBeNull();
+    const anonLocked = (await anonLockedRes.json()) as {
+      data: { masterUrl: string; downloadUrl: string | null; downloadSizeBytes: number | null };
+    };
+    expect(anonLocked.data.downloadUrl).toBeNull();
+    expect(anonLocked.data.downloadSizeBytes).toBeNull();
+
+    // Play token cannot be abused on /download/
+    const playToken = anonLocked.data.masterUrl.split('/')[3]!;
+    const abusePlay = await SELF.fetch(
+      `http://localhost/media/${legacyId}/${playToken}/download/video.mp4`,
+    );
+    expect(abusePlay.status).toBe(403);
+
+    // Admin can still download even while allowDownload=false
+    const adminLockedRes = await SELF.fetch(`http://localhost/api/videos/${legacyId}/playback`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+    });
+    expect(adminLockedRes.status).toBe(200);
+    const adminLocked = (await adminLockedRes.json()) as {
+      data: { downloadUrl: string | null; downloadSizeBytes: number | null };
+    };
+    expect(adminLocked.data.downloadUrl).toContain(`/media/${legacyId}/`);
+    expect(adminLocked.data.downloadSizeBytes).toBe(
+      'INIT_1080P|SEG0_1080P|SEG1_1080P'.length,
+    );
+
+    // Enable allowDownload=true -> share link and anonymous visitors can download with zero cookies
+    const enableRes = await SELF.fetch(`http://localhost/api/admin/videos/${legacyId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ visibility: 'private', allowDownload: true }),
+    });
+    expect(enableRes.status).toBe(200);
+
+    const shareCreate = await SELF.fetch('http://localhost/api/admin/share-links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ targetType: 'video', targetId: legacyId, label: 'Client' }),
+    });
+    const shareToken = (
+      (await shareCreate.json()) as { data: { shareLink: { token: string } } }
+    ).data.shareLink.token;
+
+    const sharePlayRes = await SELF.fetch(
+      `http://localhost/api/videos/${legacyId}/playback?share=${shareToken}`,
+      { method: 'POST' },
+    );
+    expect(sharePlayRes.status).toBe(200);
+    expect(sharePlayRes.headers.get('set-cookie')).toBeNull();
+    const sharePlay = (await sharePlayRes.json()) as {
+      data: { downloadUrl: string; downloadSizeBytes: number };
+    };
+    expect(sharePlay.data.downloadUrl).toBeTruthy();
+    expect(sharePlay.data.downloadSizeBytes).toBe('INIT_1080P|SEG0_1080P|SEG1_1080P'.length);
+
+    // HEAD & GET on legacy HLS download URL -> concatenated highest variant in playlist order
+    const legacyHead = await SELF.fetch(`http://localhost${sharePlay.data.downloadUrl}`, {
+      method: 'HEAD',
+    });
+    expect(legacyHead.status).toBe(200);
+    expect(legacyHead.headers.get('set-cookie')).toBeNull();
+    expect(legacyHead.headers.get('content-type')).toBe('video/mp4');
+    expect(legacyHead.headers.get('content-length')).toBe(
+      String('INIT_1080P|SEG0_1080P|SEG1_1080P'.length),
+    );
+    expect(legacyHead.headers.get('content-disposition')).toContain('attachment;');
+    expect(legacyHead.headers.get('content-disposition')).toContain("filename*=UTF-8''");
+    expect(legacyHead.headers.get('cache-control')).toBe('private, no-store');
+
+    const legacyDl = await SELF.fetch(`http://localhost${sharePlay.data.downloadUrl}`);
+    expect(legacyDl.status).toBe(200);
+    expect(legacyDl.headers.get('set-cookie')).toBeNull();
+    expect(await legacyDl.text()).toBe('INIT_1080P|SEG0_1080P|SEG1_1080P');
+
+    // Tampered filename or using download token for HLS fails with 403
+    const dlToken = sharePlay.data.downloadUrl.split('/')[3]!;
+    expect(
+      (
+        await SELF.fetch(
+          `http://localhost/media/${legacyId}/${dlToken}/download/spoofed.mp4`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await SELF.fetch(`http://localhost/media/${legacyId}/${dlToken}/hls/master.m3u8`)).status,
+    ).toBe(403);
+
+    // 2. Plan C standard MP4 uploaded via R2 multipart endpoints -> Range (206) support & 1 R2 op
+    const mp4Init = await SELF.fetch('http://localhost/api/uploads/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({
+        title: 'Mariage Sophie & Marc',
+        durationSec: 3600,
+        width: 3840,
+        height: 2160,
+        fps: 25,
+      }),
+    });
+    expect(mp4Init.status).toBe(201);
+    const mp4Id = ((await mp4Init.json()) as { data: { videoId: string } }).data.videoId;
+
+    // Upload master.m3u8 via normal presign
+    const mp4Presign = await SELF.fetch(`http://localhost/api/uploads/${mp4Id}/presign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({ files: [{ path: 'hls/master.m3u8' }] }),
+    });
+    const masterPut = (
+      (await mp4Presign.json()) as {
+        data: { urls: Array<{ putUrl: string; contentType: string }> };
+      }
+    ).data.urls[0]!;
+    await SELF.fetch(masterPut.putUrl.replace('http://localhost:5173', 'http://localhost'), {
+      method: 'PUT',
+      headers: { 'Content-Type': masterPut.contentType },
+      body: '#EXTM3U\n#EXT-X-VERSION:7\n',
+    });
+
+    // Upload download/video.mp4 via R2 multipart create -> part -> complete
+    const mpuCreate = await SELF.fetch(`http://localhost/api/uploads/${mp4Id}/multipart/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({ path: 'download/video.mp4', contentType: 'video/mp4' }),
+    });
+    expect(mpuCreate.status).toBe(201);
+    const { uploadId } = ((await mpuCreate.json()) as { data: { uploadId: string } }).data;
+
+    const mp4Payload = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_FASTSTART_MP4';
+    const mpuPart = await SELF.fetch(
+      `http://localhost/api/uploads/${mp4Id}/multipart/part?path=${encodeURIComponent('download/video.mp4')}&uploadId=${encodeURIComponent(uploadId)}&partNumber=1`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${dlApiKey}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: mp4Payload,
+      },
+    );
+    expect(mpuPart.status).toBe(200);
+    const partInfo = ((await mpuPart.json()) as { data: { partNumber: number; etag: string } })
+      .data;
+
+    const mpuComplete = await SELF.fetch(
+      `http://localhost/api/uploads/${mp4Id}/multipart/complete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+        body: JSON.stringify({
+          path: 'download/video.mp4',
+          uploadId,
+          parts: [partInfo],
+        }),
+      },
+    );
+    expect(mpuComplete.status).toBe(200);
+
+    const mp4Complete = await SELF.fetch(`http://localhost/api/uploads/${mp4Id}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
+      body: JSON.stringify({}),
+    });
+    expect(mp4Complete.status).toBe(200);
+
+    // Make public & enable download
+    await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ visibility: 'public', allowDownload: true }),
+    });
+
+    const mp4PlayRes = await SELF.fetch(`http://localhost/api/videos/${mp4Id}/playback`, {
+      method: 'POST',
+    });
+    expect(mp4PlayRes.status).toBe(200);
+    expect(mp4PlayRes.headers.get('set-cookie')).toBeNull();
+    const mp4Play = (await mp4PlayRes.json()) as {
+      data: { masterUrl: string; downloadUrl: string; downloadSizeBytes: number };
+    };
+    expect(mp4Play.data.downloadSizeBytes).toBe(mp4Payload.length);
+
+    // Direct access to download/video.mp4 using the playback token must be rejected with 403
+    const directBypassUrl = mp4Play.data.masterUrl.replace('hls/master.m3u8', 'download/video.mp4');
+    expect((await SELF.fetch(`http://localhost${directBypassUrl}`)).status).toBe(403);
+
+    // Full download + HTTP Range (206 Partial Content) on standard MP4
+    const mp4Full = await SELF.fetch(`http://localhost${mp4Play.data.downloadUrl}`);
+    expect(mp4Full.status).toBe(200);
+    expect(mp4Full.headers.get('accept-ranges')).toBe('bytes');
+    expect(mp4Full.headers.get('content-length')).toBe(String(mp4Payload.length));
+    expect(await mp4Full.text()).toBe(mp4Payload);
+
+    const mp4Range = await SELF.fetch(`http://localhost${mp4Play.data.downloadUrl}`, {
+      headers: { Range: 'bytes=10-19' },
+    });
+    expect(mp4Range.status).toBe(206);
+    expect(mp4Range.headers.get('content-range')).toBe(`bytes 10-19/${mp4Payload.length}`);
+    expect(mp4Range.headers.get('content-length')).toBe('10');
+    expect(await mp4Range.text()).toBe('ABCDEFGHIJ');
+
+    // Cleanup both videos
+    await SELF.fetch(`http://localhost/api/admin/videos/${legacyId}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    expect(await testEnv.MEDIA_BUCKET.head(`videos/${mp4Id}/download/video.mp4`)).toBeNull();
   });
 });
