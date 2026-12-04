@@ -5,6 +5,10 @@ description: "Release history of Skali, the open-source self-hosted video platfo
 
 ## Unreleased
 
+- **1-click Cloudflare instance recovery &amp; adoption (new computer or Wrangler deploy)**:
+  - Open **Instances → Connect existing site** (or run `skali recover`) with only a Cloudflare API token (same pre-filled permissions link) to automatically discover existing Skali Workers on your account, reconstruct Cloudflare deployment metadata (D1, R2, custom domain or `*.workers.dev`, custom `EMAIL_FROM`, and previous Worker version for instant rollback), and create a dedicated device-labeled revocable API key in D1.
+  - Existing manually-connected instances (`URL + API key`) gain a **Link Cloudflare** button directly on their card to upgrade to full management (1-click updates, rollback, teardown) while reusing their existing valid API key.
+  - Works seamlessly for both 1-click deployments and manual Wrangler setups.
 - **Free MP4 video downloads (per-video opt-in)**:
   - Per-video **Allow download** toggle in the admin video editor (`allow_download`, disabled by default; admins/owners can always download).
   - **Download** button with formatted file size on `/v/:id` and shared video links (hidden in embeds, zero cookies for anonymous or share-link viewers, stateless HMAC download URL with RFC 5987 UTF-8 filename).
