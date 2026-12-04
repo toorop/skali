@@ -3,12 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
 use crate::encode::plan::{EncodePlan, EncodePreset};
 use crate::encode::sprite::generate_sprite_sheet;
 use crate::encode::thumbs::generate_thumbnails;
 use crate::ffmpeg::{FfmpegBins, HwEncoder, MediaProbe};
+use crate::process::tokio_command;
 
 #[derive(Debug, Clone)]
 pub struct EncodeProgress {
@@ -158,7 +158,7 @@ async fn run_hls_ffmpeg<F>(
 where
     F: FnMut(EncodeProgress),
 {
-    let mut cmd = Command::new(&bins.ffmpeg);
+    let mut cmd = tokio_command(&bins.ffmpeg);
     cmd.arg("-y")
         .arg("-hide_banner")
         .arg("-loglevel")
@@ -390,7 +390,7 @@ async fn remux_hls_variant_to_mp4(
     variant_dir: &Path,
     output_mp4: &Path,
 ) -> Result<()> {
-    let output = Command::new(&bins.ffmpeg)
+    let output = tokio_command(&bins.ffmpeg)
         .args([
             "-y",
             "-hide_banner",

@@ -2,9 +2,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use super::FfmpegBins;
+use crate::process::std_command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeChapter {
@@ -67,7 +67,7 @@ struct FfprobeChapter {
 }
 
 pub fn probe_media(bins: &FfmpegBins, input: &Path) -> Result<MediaProbe> {
-    let out = Command::new(&bins.ffprobe)
+    let out = std_command(&bins.ffprobe)
         .args([
             "-v",
             "quiet",

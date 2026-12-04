@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
-use tokio::process::Command;
 
 use crate::ffmpeg::FfmpegBins;
+use crate::process::tokio_command;
 
 const THUMB_FRACTIONS: [f64; 5] = [0.10, 0.30, 0.50, 0.70, 0.90];
 const OG_OVERLAY_PNG: &[u8] = include_bytes!("../../assets/og-overlay.png");
@@ -24,7 +24,7 @@ pub async fn generate_thumbnails(
         let filename = format!("auto_{idx}.webp");
         let out_path = thumbs_dir.join(&filename);
 
-        let status = Command::new(&bins.ffmpeg)
+        let status = tokio_command(&bins.ffmpeg)
             .args([
                 "-y",
                 "-hide_banner",
@@ -94,7 +94,7 @@ pub async fn generate_og_card(
          x=52:y=h-th-44:line_spacing=10:shadowcolor=0x000000BB:shadowx=0:shadowy=3"
     );
 
-    let status = Command::new(&bins.ffmpeg)
+    let status = tokio_command(&bins.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(cover_thumb)
         .arg("-i")
@@ -118,7 +118,7 @@ pub async fn generate_og_card(
 
     // Fallback without drawtext (e.g. stripped FFmpeg builds lacking libfreetype/fontconfig)
     let fallback_filter = "[0:v]scale=1200:630:force_original_aspect_ratio=increase,crop=1200:630[bg];[bg][1:v]overlay=0:0";
-    let status2 = Command::new(&bins.ffmpeg)
+    let status2 = tokio_command(&bins.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(cover_thumb)
         .arg("-i")

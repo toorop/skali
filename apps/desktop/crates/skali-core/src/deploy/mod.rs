@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
+use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2214,7 +2215,7 @@ pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredS
     let accounts = cf.list_accounts().await?;
     let health_http = reqwest::Client::builder()
         .user_agent(format!("Skali/{APP_VERSION}"))
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(5))
         .build()?;
 
     let mut discovered = Vec::new();
@@ -2228,29 +2229,37 @@ pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredS
             continue;
         }
 
-        let worker_domains = cf.list_worker_domains(&acc.id).await.unwrap_or_default();
-        let d1_names = cf.list_d1_databases(&acc.id).await.unwrap_or_default();
-        let workers_subdomain = cf.get_workers_subdomain(&acc.id).await.ok().flatten();
+        let (domains_res, d1_res, sub_res) = tokio::join!(
+            cf.list_worker_domains(&acc.id),
+            cf.list_d1_databases(&acc.id),
+            cf.get_workers_subdomain(&acc.id),
+        );
+        let worker_domains = domains_res.unwrap_or_default();
+        let d1_names = d1_res.unwrap_or_default();
+        let workers_subdomain = sub_res.ok().flatten();
 
-        for script_name in scripts {
-            let settings = match cf.get_worker_settings(&acc.id, &script_name).await {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let Some(parsed) = parse_skali_worker_settings(&settings) else {
+        // Fetch all Worker settings concurrently (bounded to avoid CF API bursts)
+        let cf_ref = &cf;
+        let acc_id_ref = acc.id.as_str();
+        let settings_results: Vec<_> =
+            stream::iter(scripts.into_iter().map(|script_name| async move {
+                let parsed = cf_ref
+                    .get_worker_settings(acc_id_ref, &script_name)
+                    .await
+                    .ok()
+                    .and_then(|v| parse_skali_worker_settings(&v));
+                (script_name, parsed)
+            }))
+            .buffered(6)
+            .collect()
+            .await;
+
+        let mut base_items = Vec::new();
+        for (script_name, parsed_opt) in settings_results {
+            let Some(parsed) = parsed_opt else {
                 continue;
             };
-
-            let deployments = cf
-                .list_deployments(&acc.id, &script_name)
-                .await
-                .unwrap_or_default();
-            let version_ids: Vec<String> = deployments
-                .into_iter()
-                .filter_map(|d| d.versions.into_iter().next().map(|v| v.version_id))
-                .collect();
-
-            let Some(mut item) = reconstruct_discovered_instance(
+            if let Some(item) = reconstruct_discovered_instance(
                 &acc.id,
                 &acc.name,
                 &script_name,
@@ -2258,49 +2267,84 @@ pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredS
                 &worker_domains,
                 workers_subdomain.as_deref(),
                 &d1_names,
-                &version_ids,
-            ) else {
-                continue;
-            };
-
-            // Verify `/api/health` to confirm it is Skali and read live Web version
-            let health_url = format!("{}/api/health", item.base_url.trim_end_matches('/'));
-            if let Ok(resp) = health_http.get(&health_url).send().await
-                && resp.status().is_success()
-                && let Ok(val) = resp.json::<Value>().await
-            {
-                let data = val.get("data");
-                let is_skali = data
-                    .and_then(|d| d.get("service"))
-                    .and_then(|s| s.as_str())
-                    .is_some_and(|s| s == "skali");
-                if is_skali {
-                    item.verified_health = true;
-                    item.deployed_web_version = data
-                        .and_then(|d| d.get("version"))
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                }
+                &[],
+            ) {
+                base_items.push(item);
             }
-
-            // Enrich site_name / admin_email from D1 if missing or generic
-            if (item.admin_email.is_empty()
-                || item.admin_email == "admin@example.com"
-                || item.site_name == item.script_name)
-                && let Ok((d1_site, d1_admin)) = cf
-                    .read_d1_site_metadata(&acc.id, &item.d1_database_id)
-                    .await
-            {
-                if let Some(sn) = d1_site {
-                    item.site_name = sn;
-                }
-                if let Some(ae) = d1_admin {
-                    item.admin_email = ae;
-                }
-            }
-
-            discovered.push(item);
         }
+
+        // Enrich every retained Skali Worker concurrently (deployments + /api/health + D1 metadata)
+        let health_ref = &health_http;
+        let enriched: Vec<DiscoveredSkaliInstance> =
+            stream::iter(base_items.into_iter().map(|mut item| async move {
+                let health_url = format!("{}/api/health", item.base_url.trim_end_matches('/'));
+                let needs_d1_meta = item.admin_email.is_empty()
+                    || item.admin_email == "admin@example.com"
+                    || item.site_name == item.script_name;
+
+                let deploy_fut = cf_ref.list_deployments(&item.account_id, &item.script_name);
+                let health_fut = async {
+                    let resp = health_ref.get(&health_url).send().await.ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    resp.json::<Value>().await.ok()
+                };
+                let d1_fut = async {
+                    if needs_d1_meta {
+                        cf_ref
+                            .read_d1_site_metadata(&item.account_id, &item.d1_database_id)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                };
+
+                let (deploy_res, health_val, d1_meta) =
+                    tokio::join!(deploy_fut, health_fut, d1_fut);
+
+                if let Ok(deployments) = deploy_res {
+                    let version_ids: Vec<String> = deployments
+                        .into_iter()
+                        .filter_map(|d| d.versions.into_iter().next().map(|v| v.version_id))
+                        .collect();
+                    let (cur, prev) = extract_deployment_version_pair(&version_ids);
+                    item.current_cf_version_id = cur;
+                    item.previous_cf_version_id = prev;
+                }
+
+                if let Some(val) = health_val {
+                    let data = val.get("data");
+                    let is_skali = data
+                        .and_then(|d| d.get("service"))
+                        .and_then(|s| s.as_str())
+                        .is_some_and(|s| s == "skali");
+                    if is_skali {
+                        item.verified_health = true;
+                        item.deployed_web_version = data
+                            .and_then(|d| d.get("version"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                    }
+                }
+
+                if let Some((d1_site, d1_admin)) = d1_meta {
+                    if let Some(sn) = d1_site {
+                        item.site_name = sn;
+                    }
+                    if let Some(ae) = d1_admin {
+                        item.admin_email = ae;
+                    }
+                }
+
+                item
+            }))
+            .buffered(6)
+            .collect()
+            .await;
+
+        discovered.extend(enriched);
     }
 
     Ok(discovered)
