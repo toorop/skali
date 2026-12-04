@@ -1,11 +1,43 @@
 use anyhow::{Context, Result};
+use directories::UserDirs;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::ffmpeg::DownloadProgress;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "toorop/skali";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/toorop/skali/releases/latest";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/toorop/skali/releases/latest";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppUpdateKind {
+    WindowsInstaller,
+    MacosDmg,
+    LinuxAppImage,
+    LinuxDeb,
+    LinuxTarball,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppReleaseAsset {
+    pub name: String,
+    pub download_url: String,
+    pub kind: AppUpdateKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppUpdateResult {
+    pub file_path: PathBuf,
+    pub kind: AppUpdateKind,
+    pub sha256_verified: bool,
+    pub replaced_in_place: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatestReleaseInfo {
@@ -16,6 +48,7 @@ pub struct LatestReleaseInfo {
     pub web_bundle_url: Option<String>,
     pub web_bundle_name: Option<String>,
     pub checksums_url: Option<String>,
+    pub app_asset: Option<AppReleaseAsset>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +97,12 @@ pub async fn fetch_latest_release() -> Result<LatestReleaseInfo> {
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"));
+    let asset_pairs: Vec<(String, String)> = gh
+        .assets
+        .iter()
+        .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+        .collect();
+    let app_asset = detect_platform_asset(&asset_pairs);
 
     Ok(LatestReleaseInfo {
         version,
@@ -73,6 +112,246 @@ pub async fn fetch_latest_release() -> Result<LatestReleaseInfo> {
         web_bundle_url: web_asset.map(|a| a.browser_download_url.clone()),
         web_bundle_name: web_asset.map(|a| a.name.clone()),
         checksums_url: checksums_asset.map(|a| a.browser_download_url.clone()),
+        app_asset,
+    })
+}
+
+fn detect_platform_asset(assets: &[(String, String)]) -> Option<AppReleaseAsset> {
+    let is_appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+    let is_deb_install = cfg!(target_os = "linux")
+        && Path::new("/usr/bin/dpkg").exists()
+        && std::env::current_exe()
+            .ok()
+            .is_some_and(|p| p.starts_with("/usr/bin"));
+    select_platform_asset(
+        assets,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        is_appimage,
+        is_deb_install,
+    )
+}
+
+/// Selects the matching desktop installer/package asset for a given OS & CPU architecture.
+pub fn select_platform_asset(
+    assets: &[(String, String)],
+    os: &str,
+    arch: &str,
+    is_appimage: bool,
+    is_deb_install: bool,
+) -> Option<AppReleaseAsset> {
+    let pick = |pred: fn(&str) -> bool, kind: AppUpdateKind| {
+        assets
+            .iter()
+            .find(|(name, _)| pred(name))
+            .map(|(name, url)| AppReleaseAsset {
+                name: name.clone(),
+                download_url: url.clone(),
+                kind,
+            })
+    };
+
+    match (os, arch) {
+        ("windows", "x86_64") => pick(
+            |n| n.starts_with("Skali-Setup-") && n.ends_with("-x86_64.exe"),
+            AppUpdateKind::WindowsInstaller,
+        ),
+        ("macos", "aarch64") => pick(
+            |n| n.starts_with("Skali-") && n.ends_with("-macos-arm64.dmg"),
+            AppUpdateKind::MacosDmg,
+        ),
+        ("macos", "x86_64") => pick(
+            |n| n.starts_with("Skali-") && n.ends_with("-macos-x86_64.dmg"),
+            AppUpdateKind::MacosDmg,
+        ),
+        ("linux", "x86_64") => {
+            if is_appimage {
+                pick(
+                    |n| n.ends_with("-x86_64.AppImage"),
+                    AppUpdateKind::LinuxAppImage,
+                )
+            } else if is_deb_install {
+                pick(|n| n.ends_with("_amd64.deb"), AppUpdateKind::LinuxDeb)
+            } else {
+                pick(
+                    |n| n.ends_with("-linux-x86_64.tar.gz"),
+                    AppUpdateKind::LinuxTarball,
+                )
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Parses a standard `sha256sum` manifest (`<hex>  <filename>`) and returns the lowercase hex
+/// digest for `asset_name`, if present.
+pub fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let clean_name = raw_name.trim_start_matches('*').trim_start_matches("./");
+        if clean_name == asset_name {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Downloads the platform-matched desktop update asset, verifies its SHA-256 against
+/// `SHA256SUMS.txt` when available, and atomically finalizes it on disk.
+pub async fn download_app_update<F>(
+    release: &LatestReleaseInfo,
+    mut on_progress: F,
+) -> Result<AppUpdateResult>
+where
+    F: FnMut(DownloadProgress),
+{
+    let asset = release
+        .app_asset
+        .as_ref()
+        .context("No downloadable update package found for this OS/architecture")?;
+
+    let (target_path, part_path, replaced_in_place) = if asset.kind == AppUpdateKind::LinuxAppImage
+        && let Some(appimage_env) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())
+    {
+        let target = PathBuf::from(appimage_env);
+        let parent = target
+            .parent()
+            .context("Invalid APPIMAGE path (missing parent directory)")?;
+        let part = parent.join(format!("{}.skali-update.part", asset.name));
+        (target, part, true)
+    } else {
+        let dl_dir = UserDirs::new()
+            .and_then(|u| u.download_dir().map(Path::to_path_buf))
+            .unwrap_or_else(|| std::env::temp_dir().join("skali-updates"));
+        fs::create_dir_all(&dl_dir)?;
+        let target = dl_dir.join(&asset.name);
+        let part = dl_dir.join(format!("{}.part", asset.name));
+        (target, part, false)
+    };
+
+    on_progress(DownloadProgress {
+        downloaded_bytes: 0,
+        total_bytes: None,
+        stage: format!("Downloading {}", asset.name),
+    });
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent(format!("Skali/{APP_VERSION}"))
+        .build()?;
+
+    let resp = http
+        .get(&asset.download_url)
+        .send()
+        .await
+        .with_context(|| format!("Failed starting download for {}", asset.name))?
+        .error_for_status()?;
+
+    let total = resp.content_length();
+    let mut file = fs::File::create(&part_path)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(err) => {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                return Err(err.into());
+            }
+        };
+        if let Err(err) = file.write_all(&bytes) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(err.into());
+        }
+        hasher.update(&bytes);
+        downloaded += bytes.len() as u64;
+        on_progress(DownloadProgress {
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            stage: format!("Downloading {}", asset.name),
+        });
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual_hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let sha256_verified = if let Some(sums_url) = &release.checksums_url {
+        on_progress(DownloadProgress {
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            stage: "Verifying SHA-256".to_string(),
+        });
+        let sums_txt = http
+            .get(sums_url)
+            .send()
+            .await
+            .context("Failed fetching SHA256SUMS.txt")?
+            .error_for_status()?
+            .text()
+            .await?;
+        let Some(expected_hex) = parse_sha256sums(&sums_txt, &asset.name) else {
+            let _ = fs::remove_file(&part_path);
+            anyhow::bail!("{} was not listed in SHA256SUMS.txt", asset.name);
+        };
+        if actual_hex != expected_hex {
+            let _ = fs::remove_file(&part_path);
+            anyhow::bail!(
+                "SHA-256 verification failed for {} (expected {}, got {})",
+                asset.name,
+                expected_hex,
+                actual_hex
+            );
+        }
+        true
+    } else {
+        false
+    };
+
+    #[cfg(unix)]
+    if replaced_in_place {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&part_path)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&part_path, perms)?;
+    }
+
+    if !replaced_in_place && target_path.exists() {
+        let _ = fs::remove_file(&target_path);
+    }
+    fs::rename(&part_path, &target_path).with_context(|| {
+        format!(
+            "Failed moving downloaded update into {}",
+            target_path.display()
+        )
+    })?;
+
+    Ok(AppUpdateResult {
+        file_path: target_path,
+        kind: asset.kind,
+        sha256_verified,
+        replaced_in_place,
     })
 }
 
@@ -241,5 +520,94 @@ mod tests {
         assert!(!clean.contains("xyz999"));
         assert!(!clean.contains("secretpayload"));
         assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn selects_correct_platform_release_asset() {
+        let assets = vec![
+            (
+                "Skali-Setup-v0.9.3-x86_64.exe".into(),
+                "https://dl/win.exe".into(),
+            ),
+            (
+                "Skali-v0.9.3-macos-arm64.dmg".into(),
+                "https://dl/mac-arm.dmg".into(),
+            ),
+            (
+                "Skali-v0.9.3-macos-x86_64.dmg".into(),
+                "https://dl/mac-x64.dmg".into(),
+            ),
+            (
+                "Skali-v0.9.3-x86_64.AppImage".into(),
+                "https://dl/appimage".into(),
+            ),
+            ("skali_0.9.3_amd64.deb".into(), "https://dl/deb".into()),
+            (
+                "skali-v0.9.3-linux-x86_64.tar.gz".into(),
+                "https://dl/tar.gz".into(),
+            ),
+        ];
+
+        assert_eq!(
+            select_platform_asset(&assets, "macos", "aarch64", false, false)
+                .map(|a| (a.name, a.kind)),
+            Some((
+                "Skali-v0.9.3-macos-arm64.dmg".into(),
+                AppUpdateKind::MacosDmg
+            ))
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "macos", "x86_64", false, false)
+                .map(|a| (a.name, a.kind)),
+            Some((
+                "Skali-v0.9.3-macos-x86_64.dmg".into(),
+                AppUpdateKind::MacosDmg
+            ))
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "windows", "x86_64", false, false)
+                .map(|a| (a.name, a.kind)),
+            Some((
+                "Skali-Setup-v0.9.3-x86_64.exe".into(),
+                AppUpdateKind::WindowsInstaller
+            ))
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "linux", "x86_64", true, false)
+                .map(|a| (a.name, a.kind)),
+            Some((
+                "Skali-v0.9.3-x86_64.AppImage".into(),
+                AppUpdateKind::LinuxAppImage
+            ))
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "linux", "x86_64", false, true)
+                .map(|a| (a.name, a.kind)),
+            Some(("skali_0.9.3_amd64.deb".into(), AppUpdateKind::LinuxDeb))
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "linux", "x86_64", false, false)
+                .map(|a| (a.name, a.kind)),
+            Some((
+                "skali-v0.9.3-linux-x86_64.tar.gz".into(),
+                AppUpdateKind::LinuxTarball
+            ))
+        );
+    }
+
+    #[test]
+    fn parses_sha256sums_manifest() {
+        let manifest = "\
+            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Skali-v0.9.3-macos-arm64.dmg\n\
+            ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789 *./Skali-Setup-v0.9.3-x86_64.exe\n";
+        assert_eq!(
+            parse_sha256sums(manifest, "Skali-v0.9.3-macos-arm64.dmg"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into())
+        );
+        assert_eq!(
+            parse_sha256sums(manifest, "Skali-Setup-v0.9.3-x86_64.exe"),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".into())
+        );
+        assert_eq!(parse_sha256sums(manifest, "missing.dmg"), None);
     }
 }
