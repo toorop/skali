@@ -1,14 +1,17 @@
 use anyhow::{Context, Result};
 use futures::StreamExt;
+#[cfg(not(target_os = "macos"))]
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "macos"))]
+use super::locate::read_managed_ffmpeg_meta;
 use super::locate::{
-    FfmpegBins, FfmpegSource, ManagedFfmpegMeta, binary_name, managed_ffmpeg_dir,
-    read_managed_ffmpeg_meta, verify_pair, write_managed_ffmpeg_meta,
+    FfmpegBins, FfmpegSource, ManagedFfmpegMeta, binary_name, managed_ffmpeg_dir, verify_pair,
+    write_managed_ffmpeg_meta,
 };
 use crate::updates::APP_VERSION;
 
@@ -25,37 +28,78 @@ pub struct FfmpegUpdateInfo {
     pub update_available: bool,
 }
 
-fn official_download_url() -> Result<(&'static str, &'static str)> {
+struct DownloadSpec {
+    url: &'static str,
+    kind: &'static str,
+    label: &'static str,
+}
+
+fn official_download_specs() -> Result<&'static [DownloadSpec]> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        Ok((
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
-            "tar.xz",
-        ))
+        const SPECS: &[DownloadSpec] = &[DownloadSpec {
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+            kind: "tar.xz",
+            label: "FFmpeg",
+        }];
+        Ok(SPECS)
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
-        Ok((
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
-            "tar.xz",
-        ))
+        const SPECS: &[DownloadSpec] = &[DownloadSpec {
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+            kind: "tar.xz",
+            label: "FFmpeg",
+        }];
+        Ok(SPECS)
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        Ok((
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-            "zip",
-        ))
+        const SPECS: &[DownloadSpec] = &[DownloadSpec {
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            kind: "zip",
+            label: "FFmpeg",
+        }];
+        Ok(SPECS)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        Ok(("https://evermeet.cx/ffmpeg/getrelease/zip", "zip"))
+        const SPECS: &[DownloadSpec] = &[
+            DownloadSpec {
+                url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip",
+                kind: "zip",
+                label: "FFmpeg",
+            },
+            DownloadSpec {
+                url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip",
+                kind: "zip",
+                label: "FFprobe",
+            },
+        ];
+        Ok(SPECS)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        const SPECS: &[DownloadSpec] = &[
+            DownloadSpec {
+                url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip",
+                kind: "zip",
+                label: "FFmpeg",
+            },
+            DownloadSpec {
+                url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip",
+                kind: "zip",
+                label: "FFprobe",
+            },
+        ];
+        Ok(SPECS)
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "linux", target_arch = "aarch64"),
         all(target_os = "windows", target_arch = "x86_64"),
-        target_os = "macos"
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
     )))]
     {
         anyhow::bail!("No prebuilt official FFmpeg archive configured for this platform/arch")
@@ -67,57 +111,67 @@ pub async fn download_managed_ffmpeg<F>(mut on_progress: F) -> Result<FfmpegBins
 where
     F: FnMut(DownloadProgress),
 {
-    let (url, kind) = official_download_url()?;
+    let specs = official_download_specs()?;
     let dest_dir = managed_ffmpeg_dir()?;
     fs::create_dir_all(&dest_dir)?;
 
-    on_progress(DownloadProgress {
-        downloaded_bytes: 0,
-        total_bytes: None,
-        stage: format!("Downloading FFmpeg ({url})"),
-    });
-
     let client = reqwest::Client::builder()
-        .user_agent("skali-desktop/0.1")
+        .user_agent(format!("Skali/{APP_VERSION}"))
         .build()?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .context("Failed starting FFmpeg download")?
-        .error_for_status()?;
 
-    let total = resp.content_length();
-    let archive_path = dest_dir.join(format!("download.{kind}"));
-    let mut file = fs::File::create(&archive_path)?;
-    let mut downloaded: u64 = 0;
+    let total_steps = specs.len();
+    for (idx, spec) in specs.iter().enumerate() {
+        let step_label = if total_steps > 1 {
+            format!("{} ({}/{})", spec.label, idx + 1, total_steps)
+        } else {
+            spec.label.to_string()
+        };
 
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk?;
-        file.write_all(&bytes)?;
-        downloaded += bytes.len() as u64;
+        on_progress(DownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes: None,
+            stage: format!("Downloading {step_label}"),
+        });
+
+        let resp = client
+            .get(spec.url)
+            .send()
+            .await
+            .with_context(|| format!("Failed starting {} download", spec.label))?
+            .error_for_status()?;
+
+        let total = resp.content_length();
+        let archive_path = dest_dir.join(format!("download-{idx}.{}", spec.kind));
+        let mut file = fs::File::create(&archive_path)?;
+        let mut downloaded: u64 = 0;
+
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            file.write_all(&bytes)?;
+            downloaded += bytes.len() as u64;
+            on_progress(DownloadProgress {
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                stage: format!("Downloading {step_label}"),
+            });
+        }
+        drop(file);
+
         on_progress(DownloadProgress {
             downloaded_bytes: downloaded,
             total_bytes: total,
-            stage: "Downloading FFmpeg".to_string(),
+            stage: format!("Extracting {step_label}"),
         });
+
+        match spec.kind {
+            "tar.xz" => extract_tar_xz(&archive_path, &dest_dir)?,
+            "zip" => extract_zip(&archive_path, &dest_dir)?,
+            other => anyhow::bail!("Unsupported archive format: {other}"),
+        }
+
+        let _ = fs::remove_file(&archive_path);
     }
-    drop(file);
-
-    on_progress(DownloadProgress {
-        downloaded_bytes: downloaded,
-        total_bytes: total,
-        stage: "Extracting FFmpeg & FFprobe".to_string(),
-    });
-
-    match kind {
-        "tar.xz" => extract_tar_xz(&archive_path, &dest_dir)?,
-        "zip" => extract_zip(&archive_path, &dest_dir)?,
-        _ => anyhow::bail!("Unsupported archive format: {kind}"),
-    }
-
-    let _ = fs::remove_file(&archive_path);
 
     let ff = dest_dir.join(binary_name("ffmpeg"));
     let fp = dest_dir.join(binary_name("ffprobe"));
@@ -127,12 +181,9 @@ where
     let bins = verify_pair(&ff, &fp, FfmpegSource::Managed)?;
 
     // Record build date/tag metadata so future "Check for updates" calls can compare reliably
-    let published_date = fetch_remote_ffmpeg_build_date()
-        .await
-        .ok()
-        .unwrap_or_else(|| system_time_to_ymd(SystemTime::now()));
+    let (release_tag, published_date) = fetch_installed_release_meta().await;
     let _ = write_managed_ffmpeg_meta(&ManagedFfmpegMeta {
-        release_tag: "latest".to_string(),
+        release_tag,
         published_date,
         version: bins.version.clone(),
     });
@@ -140,35 +191,40 @@ where
     Ok(bins)
 }
 
-/// Checks whether a newer Skali-managed FFmpeg build is available upstream
-/// (`BtbN/FFmpeg-Builds` on Linux/Windows, `evermeet.cx` on macOS).
-pub async fn check_ffmpeg_update(installed: &FfmpegBins) -> Result<FfmpegUpdateInfo> {
-    if cfg!(target_os = "macos") {
-        let client = reqwest::Client::builder()
-            .user_agent(format!("Skali/{APP_VERSION}"))
-            .timeout(Duration::from_secs(10))
-            .build()?;
-        let val: Value = client
-            .get("https://evermeet.cx/ffmpeg/info/ffmpeg/release")
-            .send()
-            .await
-            .context("Could not reach evermeet.cx")?
-            .error_for_status()?
-            .json()
-            .await?;
-        let remote_ver = val
-            .get("version")
-            .and_then(|v| v.as_str())
-            .context("Missing version in evermeet response")?
-            .trim()
-            .to_string();
-        let update_available = remote_ver != installed.version.trim();
-        return Ok(FfmpegUpdateInfo {
-            latest_label: format!("v{remote_ver}"),
-            update_available,
-        });
+#[cfg(target_os = "macos")]
+async fn fetch_installed_release_meta() -> (String, String) {
+    match fetch_martin_riedl_release_info().await {
+        Ok((ver, date)) => (ver, date),
+        Err(_) => ("release".to_string(), system_time_to_ymd(SystemTime::now())),
     }
+}
 
+#[cfg(not(target_os = "macos"))]
+async fn fetch_installed_release_meta() -> (String, String) {
+    let published_date = fetch_remote_ffmpeg_build_date()
+        .await
+        .ok()
+        .unwrap_or_else(|| system_time_to_ymd(SystemTime::now()));
+    ("latest".to_string(), published_date)
+}
+
+/// Checks whether a newer Skali-managed FFmpeg build is available upstream
+/// (`BtbN/FFmpeg-Builds` on Linux/Windows, `ffmpeg.martin-riedl.de` on macOS).
+#[cfg(target_os = "macos")]
+pub async fn check_ffmpeg_update(installed: &FfmpegBins) -> Result<FfmpegUpdateInfo> {
+    let (remote_ver, _remote_date) = fetch_martin_riedl_release_info().await?;
+    let update_available = normalize_version_for_compare(&remote_ver)
+        != normalize_version_for_compare(&installed.version);
+    Ok(FfmpegUpdateInfo {
+        latest_label: format!("v{remote_ver}"),
+        update_available,
+    })
+}
+
+/// Checks whether a newer Skali-managed FFmpeg build is available upstream
+/// (`BtbN/FFmpeg-Builds` on Linux/Windows, `ffmpeg.martin-riedl.de` on macOS).
+#[cfg(not(target_os = "macos"))]
+pub async fn check_ffmpeg_update(installed: &FfmpegBins) -> Result<FfmpegUpdateInfo> {
     let remote_date = fetch_remote_ffmpeg_build_date().await?;
     let local_date = read_managed_ffmpeg_meta()
         .map(|m| m.published_date)
@@ -189,6 +245,63 @@ pub async fn check_ffmpeg_update(installed: &FfmpegBins) -> Result<FfmpegUpdateI
     })
 }
 
+#[cfg(target_os = "macos")]
+async fn fetch_martin_riedl_release_info() -> Result<(String, String)> {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86_64") {
+        "amd64"
+    } else {
+        anyhow::bail!("Unsupported macOS architecture for FFmpeg update check");
+    };
+
+    let url =
+        format!("https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release/ffmpeg.zip");
+    let client = reqwest::Client::builder()
+        .user_agent(format!("Skali/{APP_VERSION}"))
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("Could not reach ffmpeg.martin-riedl.de")?;
+
+    let location = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .context("Missing redirect Location header from ffmpeg.martin-riedl.de")?;
+
+    parse_martin_riedl_location(location)
+        .with_context(|| format!("Unexpected redirect Location from martin-riedl.de: {location}"))
+}
+
+/// Parses a redirect location like `/download/macos/arm64/1795207104_9.1/ffmpeg.zip`
+/// into `(version, YYYY-MM-DD)`.
+#[allow(dead_code)]
+fn parse_martin_riedl_location(location: &str) -> Option<(String, String)> {
+    for segment in location.split('/') {
+        let Some((ts_part, ver_part)) = segment.split_once('_') else {
+            continue;
+        };
+        if ts_part.len() >= 9 && ts_part.chars().all(|c| c.is_ascii_digit()) && !ver_part.is_empty()
+        {
+            let secs: u64 = ts_part.parse().ok()?;
+            let date = system_time_to_ymd(UNIX_EPOCH + Duration::from_secs(secs));
+            return Some((ver_part.trim().to_string(), date));
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn normalize_version_for_compare(ver: &str) -> &str {
+    ver.trim().trim_start_matches(['v', 'V', 'n', 'N'])
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn fetch_remote_ffmpeg_build_date() -> Result<String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("Skali/{APP_VERSION}"))
@@ -223,6 +336,7 @@ async fn fetch_remote_ffmpeg_build_date() -> Result<String> {
     Ok(ts.get(..10).unwrap_or(ts).to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn expected_btbn_asset_name() -> Option<&'static str> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -292,6 +406,9 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
         let entry_path = PathBuf::from(entry.name());
         let file_name = entry_path
             .file_name()
@@ -331,5 +448,30 @@ mod tests {
         // 2026-04-12T00:00:00Z = 1775952000
         let t = UNIX_EPOCH + Duration::from_secs(1_775_952_000);
         assert_eq!(system_time_to_ymd(t), "2026-04-12");
+    }
+
+    #[test]
+    fn parses_martin_riedl_redirect_locations() {
+        assert_eq!(
+            parse_martin_riedl_location("/download/macos/arm64/1795207104_9.1/ffmpeg.zip"),
+            Some(("9.1".to_string(), "2026-11-20".to_string()))
+        );
+        assert_eq!(
+            parse_martin_riedl_location(
+                "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip"
+            ),
+            Some(("9.1".to_string(), "2026-11-20".to_string()))
+        );
+        assert_eq!(
+            parse_martin_riedl_location("/invalid/path/ffmpeg.zip"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalizes_ffmpeg_version_strings() {
+        assert_eq!(normalize_version_for_compare("v9.1"), "9.1");
+        assert_eq!(normalize_version_for_compare("n9.1"), "9.1");
+        assert_eq!(normalize_version_for_compare(" 9.1 "), "9.1");
     }
 }
