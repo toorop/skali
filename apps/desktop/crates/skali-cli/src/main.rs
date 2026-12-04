@@ -717,7 +717,12 @@ async fn main() -> Result<()> {
                     .unwrap_or_else(|| "unknown version".to_string());
                 println!(
                     "  • {} ({}) -> {} [{}] (D1: {}, R2: {})",
-                    d.site_name, d.script_name, d.base_url, ver, d.d1_database_name, d.r2_bucket_name
+                    d.site_name,
+                    d.script_name,
+                    d.base_url,
+                    ver,
+                    d.d1_database_name,
+                    d.r2_bucket_name
                 );
             }
 
@@ -731,23 +736,18 @@ async fn main() -> Result<()> {
                 let target_url_norm = normalize_instance_url(&d.base_url);
                 let existing = cfg.instances.iter().find(|i| {
                     normalize_instance_url(&i.base_url) == target_url_norm
-                        || i.cloudflare
-                            .as_ref()
-                            .is_some_and(|c| c.account_id == d.account_id && c.script_name == d.script_name)
+                        || i.cloudflare.as_ref().is_some_and(|c| {
+                            c.account_id == d.account_id && c.script_name == d.script_name
+                        })
                 });
                 let desired_name = custom_name
                     .clone()
                     .or_else(|| existing.map(|e| e.name.clone()));
                 let existing_key = existing.map(|e| e.api_key.clone());
 
-                let inst = adopt_skali_instance(
-                    &token,
-                    d,
-                    desired_name,
-                    existing_key,
-                    print_deploy_event,
-                )
-                .await?;
+                let inst =
+                    adopt_skali_instance(&token, d, desired_name, existing_key, print_deploy_event)
+                        .await?;
                 let inst_name = inst.name.clone();
                 let inst_url = inst.base_url.clone();
                 cfg.upsert_instance(inst);
@@ -757,7 +757,9 @@ async fn main() -> Result<()> {
 
             cfg.cloudflare_api_token = Some(token);
             cfg.save()?;
-            println!("\nSaved {adopted_count} instance(s). You can now run `skali publish`, `skali update`, or `skali rollback`.");
+            println!(
+                "\nSaved {adopted_count} instance(s). You can now run `skali publish`, `skali update`, or `skali rollback`."
+            );
         }
 
         Commands::Update {

@@ -448,7 +448,9 @@ impl CloudflareApi {
         }
         let resp = self
             .http
-            .get(format!("{CF_API_BASE}/accounts/{account_id}/workers/scripts"))
+            .get(format!(
+                "{CF_API_BASE}/accounts/{account_id}/workers/scripts"
+            ))
             .bearer_auth(&self.token)
             .send()
             .await
@@ -457,11 +459,7 @@ impl CloudflareApi {
         Ok(items.into_iter().map(|s| s.id).collect())
     }
 
-    pub async fn get_worker_settings(
-        &self,
-        account_id: &str,
-        script_name: &str,
-    ) -> Result<Value> {
+    pub async fn get_worker_settings(&self, account_id: &str, script_name: &str) -> Result<Value> {
         let resp = self
             .http
             .get(format!(
@@ -477,7 +475,9 @@ impl CloudflareApi {
     pub async fn list_worker_domains(&self, account_id: &str) -> Result<Vec<CfWorkerDomain>> {
         let resp = self
             .http
-            .get(format!("{CF_API_BASE}/accounts/{account_id}/workers/domains"))
+            .get(format!(
+                "{CF_API_BASE}/accounts/{account_id}/workers/domains"
+            ))
             .bearer_auth(&self.token)
             .send()
             .await
@@ -2109,9 +2109,7 @@ pub fn parse_skali_worker_settings(settings_result: &Value) -> Option<ParsedSkal
 
 /// Extracts `(current_version_id, previous_distinct_version_id)` from Cloudflare's
 /// `GET /workers/scripts/{script}/deployments` ordering (newest first).
-pub fn extract_deployment_version_pair(
-    version_ids: &[String],
-) -> (Option<String>, Option<String>) {
+pub fn extract_deployment_version_pair(version_ids: &[String]) -> (Option<String>, Option<String>) {
     let current = version_ids.first().cloned();
     let previous = current.as_ref().and_then(|cur| {
         version_ids
@@ -2148,9 +2146,7 @@ pub fn reconstruct_discovered_instance(
         .as_deref()
         .map(|u| u.trim().trim_end_matches('/'))
         .filter(|u| {
-            u.starts_with("https://")
-                && !u.contains("localhost")
-                && !u.contains("127.0.0.1")
+            u.starts_with("https://") && !u.contains("localhost") && !u.contains("127.0.0.1")
         })
         .map(str::to_string);
 
@@ -2234,11 +2230,7 @@ pub async fn discover_skali_instances(api_token: &str) -> Result<Vec<DiscoveredS
 
         let worker_domains = cf.list_worker_domains(&acc.id).await.unwrap_or_default();
         let d1_names = cf.list_d1_databases(&acc.id).await.unwrap_or_default();
-        let workers_subdomain = cf
-            .get_workers_subdomain(&acc.id)
-            .await
-            .ok()
-            .flatten();
+        let workers_subdomain = cf.get_workers_subdomain(&acc.id).await.ok().flatten();
 
         for script_name in scripts {
             let settings = match cf.get_worker_settings(&acc.id, &script_name).await {
@@ -2715,7 +2707,10 @@ mod tests {
             ]
         });
         let parsed = parse_skali_worker_settings(&skali_settings).unwrap();
-        assert_eq!(parsed.d1_database_id, "84965cc2-212d-4e2c-bece-75b724d4492a");
+        assert_eq!(
+            parsed.d1_database_id,
+            "84965cc2-212d-4e2c-bece-75b724d4492a"
+        );
         assert_eq!(parsed.r2_bucket_name, "skali-media");
         assert!(parsed.enable_email_binding);
         assert_eq!(parsed.app_url.as_deref(), Some("https://video.example.com"));
@@ -2748,10 +2743,7 @@ mod tests {
 
     #[test]
     fn reconstructs_metadata_for_custom_domain_wrangler_and_workers_dev() {
-        let d1_names = HashMap::from([(
-            "db-uuid-1".to_string(),
-            "skali-db".to_string(),
-        )]);
+        let d1_names = HashMap::from([("db-uuid-1".to_string(), "skali-db".to_string())]);
         let parsed = ParsedSkaliBindings {
             d1_database_id: "db-uuid-1".into(),
             r2_bucket_name: "skali-media".into(),
