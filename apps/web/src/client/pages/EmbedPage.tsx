@@ -62,6 +62,7 @@ export function EmbedPage() {
         spriteVttUrl={playback.spriteVttUrl}
         chapters={video.chapters}
         initialPositionSec={startSec}
+        durationSec={video.durationSec}
         autoPlay={autoPlay}
         muted={muted}
         embed
