@@ -28,6 +28,8 @@ pub struct CloudflareDeploymentMeta {
     #[serde(default)]
     pub admin_email: String,
     #[serde(default)]
+    pub email_from: Option<String>,
+    #[serde(default)]
     pub site_name: String,
     #[serde(default)]
     pub enable_email_binding: bool,
