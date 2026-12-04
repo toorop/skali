@@ -13,7 +13,7 @@ import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE } from '../lib/downl
 
 		{DEMO_VIDEO_EMBED_URL ? (
 			<div class="video-box" data-facade data-embed={DEMO_VIDEO_EMBED_URL} data-title={DEMO_VIDEO_TITLE}>
-				<button class="facade" type="button" aria-label={`Play the Skali demo video (${DEMO_VIDEO.durationText})`}>
+				<button class="facade" type="button" data-umami-event="demo-play" aria-label={`Play the Skali demo video (${DEMO_VIDEO.durationText})`}>
 					<img src={DEMO_VIDEO.poster} alt="" width={DEMO_VIDEO.posterWidth} height={DEMO_VIDEO.posterHeight} decoding="async" fetchpriority="high" />
 					<span class="facade-play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"></path></svg></span>
 					<span class="facade-label" aria-hidden="true">Watch the demo · {DEMO_VIDEO.durationText}</span>
