@@ -1,12 +1,15 @@
 ---
 // Layout for standalone long-form pages (comparisons, About, Legal, Terms) written in Markdown.
 import Base from './Base.astro';
+import { AUTHOR_ID, AUTHOR_SAME_AS, WEBSITE_ID } from '../lib/schema';
 
 interface Frontmatter {
 	title: string;
 	metaTitle?: string;
 	description: string;
 	updated: string | Date;
+	/** First publication date; defaults to `updated`. */
+	published?: string | Date;
 	kind?: 'article' | 'about' | 'legal';
 }
 const { frontmatter } = Astro.props as { frontmatter: Frontmatter };
@@ -14,14 +17,15 @@ const url = new URL(Astro.url.pathname, Astro.site).href;
 const updated = new Date(frontmatter.updated as string);
 const updatedIso = updated.toISOString().slice(0, 10);
 const updatedText = updated.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const author = { '@type': 'Person', name: 'Stéphane Depierrepont', url: 'https://skali.dppst.com/about/' };
+const publishedIso = new Date((frontmatter.published ?? frontmatter.updated) as string).toISOString().slice(0, 10);
+const author = { '@type': 'Person', '@id': AUTHOR_ID, name: 'Stéphane Depierrepont', url: 'https://skali.dppst.com/about/' };
 
 const jsonLd = [
 	frontmatter.kind === 'about'
-		? { '@context': 'https://schema.org', '@type': 'ProfilePage', url, mainEntity: { ...author, sameAs: ['https://github.com/toorop', 'https://dppst.com/'] } }
+		? { '@context': 'https://schema.org', '@type': 'ProfilePage', url, mainEntity: { ...author, sameAs: AUTHOR_SAME_AS }, isPartOf: { '@id': WEBSITE_ID } }
 		: frontmatter.kind === 'legal'
-			? { '@context': 'https://schema.org', '@type': 'WebPage', name: frontmatter.title, url, dateModified: updatedIso }
-			: { '@context': 'https://schema.org', '@type': 'Article', headline: frontmatter.title, description: frontmatter.description, url, dateModified: updatedIso, author },
+			? { '@context': 'https://schema.org', '@type': 'WebPage', name: frontmatter.title, url, dateModified: updatedIso, isPartOf: { '@id': WEBSITE_ID } }
+			: { '@context': 'https://schema.org', '@type': 'Article', headline: frontmatter.title, description: frontmatter.description, url, image: 'https://skali.dppst.com/og.jpg', datePublished: publishedIso, dateModified: updatedIso, author, publisher: { '@id': AUTHOR_ID }, isPartOf: { '@id': WEBSITE_ID } },
 	{
 		'@context': 'https://schema.org',
 		'@type': 'BreadcrumbList',
@@ -37,6 +41,12 @@ const jsonLd = [
 	<article class="wrap article">
 		<h1>{frontmatter.title}</h1>
 		<p class="updated">Last updated {updatedText}</p>
+		{frontmatter.kind === 'article' && (
+			<p class="lead-cta">
+				<a class="btn btn-solid" href="/#download">Download Skali (free)</a>
+				<a class="btn btn-line" href="/docs/one-click-deploy/">1-click setup guide</a>
+			</p>
+		)}
 		<div class="prose"><slot /></div>
 		{frontmatter.kind !== 'legal' && (
 			<aside class="cta">
@@ -54,6 +64,8 @@ const jsonLd = [
 	.article { max-width: calc(46rem + 2 * clamp(16px, 4vw, 48px)); padding-top: clamp(48px, 7vw, 88px); padding-bottom: clamp(64px, 8vw, 104px); }
 	h1 { font-size: clamp(2.2rem, 4.4vw, 3.4rem); line-height: 1.04; font-weight: 800; letter-spacing: -0.035em; }
 	.updated { margin: 14px 0 40px; font-size: 14px; color: var(--s-muted); }
+	.lead-cta { display: flex; flex-wrap: wrap; gap: 12px; margin: -16px 0 40px; }
+	.prose :global(img) { display: block; width: 100%; height: auto; margin: 8px 0 28px; border-radius: 12px; border: 1px solid var(--s-line); }
 	.prose { font-size: 18px; line-height: 1.72; }
 	.prose :global(p) { margin: 0 0 18px; }
 	.prose :global(> p:first-child) { font-size: 20px; line-height: 1.55; color: var(--s-ink); }

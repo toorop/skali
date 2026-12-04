@@ -1,5 +1,15 @@
 /* Skali's palette: deep cinema darks with warm hearth amber accents.
    Contrast on --s-bg (#111318): ink 16.9:1, ink-2 11.2:1, muted 6.4:1, amber-hi 11.2:1. */
+/* Metric-matched fallback shown while Hanken Grotesk loads, so the swap does not shift the layout (CLS).
+   Values computed from the font files: average glyph width ratio vs Arial, ascent 1000 / descent 303 per 1000 em. */
+@font-face {
+	font-family: 'Hanken Grotesk Fallback';
+	src: local('Arial'), local('ArialMT'), local('Liberation Sans'), local('Helvetica');
+	size-adjust: 101.1%;
+	ascent-override: 98.9%;
+	descent-override: 30%;
+	line-gap-override: 0%;
+}
 :root {
 	--s-bg: #111318;
 	--s-board: #0b0c0f;
@@ -14,6 +24,6 @@
 	--s-amber: #f59e0b;
 	--s-amber-hi: #fbbf24;
 	--s-amber-dim: rgba(245, 158, 11, 0.14);
-	--s-sans: 'Hanken Grotesk Variable', system-ui, -apple-system, sans-serif;
+	--s-sans: 'Hanken Grotesk Variable', 'Hanken Grotesk Fallback', system-ui, -apple-system, sans-serif;
 	--s-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 }

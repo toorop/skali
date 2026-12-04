@@ -5,9 +5,10 @@ import { GITHUB_REPO, SKALI_VERSION } from '../lib/downloads';
 <div class="beta-banner" role="status">
 	<div class="beta-inner">
 		<span class="beta-pill">Public Beta</span>
-		<span>
+		<span class="beta-long">
 			Skali v{SKALI_VERSION} is freshly out and not yet tested on every OS setup. Feedback and bug reports are very welcome (<a href={`${GITHUB_REPO}/issues`}>open an issue</a>). Need battle-tested stability? Check back in a few days for v1.0.
 		</span>
+		<span class="beta-short">v{SKALI_VERSION}: feedback welcome, <a href={`${GITHUB_REPO}/issues`}>open an issue</a>.</span>
 	</div>
 </div>
 
@@ -51,6 +52,13 @@ import { GITHUB_REPO, SKALI_VERSION } from '../lib/downloads';
 		font-weight: 600;
 	}
 	.beta-banner a:hover { color: #fde68a; }
+	.beta-short { display: none; }
+	/* On phones the full sentence takes about 125px above the hero: show a one-line version instead. */
+	@media (max-width: 640px) {
+		.beta-long { display: none; }
+		.beta-short { display: inline; }
+		.beta-inner { flex-wrap: nowrap; padding-block: 7px; }
+	}
 	:global([data-theme='light']) .beta-banner { background: #fef3c7; border-bottom-color: #f59e0b; color: #1f2430; }
 	:global([data-theme='light']) .beta-pill { background: #fde68a; border-color: #d97706; color: #92400e; }
 	:global([data-theme='light']) .beta-banner a { color: #b45309; }

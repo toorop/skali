@@ -1,7 +1,7 @@
 ---
 layout: ../layouts/Article.astro
 title: Legal notice
-description: Who publishes the Skali website and who hosts it.
+description: "Legal notice for the Skali website: who publishes it, how to contact the publisher, the hosting provider (Cloudflare), personal data and terms of use."
 updated: 2026-12-03
 kind: legal
 ---

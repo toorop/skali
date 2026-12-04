@@ -1,6 +1,6 @@
 ---
 title: Changelog
-description: Release history of Skali.
+description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
 ## v0.9.0 Public Beta (December 2026)
@@ -22,4 +22,4 @@ First public beta release of Skali, open for real-world testing and community fe
   - Local encoding on GPU (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`) or CPU (`libx264`), with `Archive / 4K HQ`, `Auto / 4K`, `1080p max`, and `Eco` presets.
   - Direct-to-R2 resumable parallel uploader, batch queue, 1-click FFmpeg and `yt-dlp` setup, YouTube import, Wayland `Ctrl+V` file paste, and redacted bug reports.
 - **Multi-OS GitHub Releases**:
-  - Windows (user-level NSIS `.exe` installer + portable `.zip`), macOS (`arm64` + `x86_64` `.dmg`), Linux (`AppImage`, `.deb`, `.tar.gz` + `install.sh`, Arch `PKGBUILD`), `skali-web-v1.0.0.zip`, and `SHA256SUMS.txt`.
+  - Windows (user-level NSIS `.exe` installer + portable `.zip`), macOS (`arm64` + `x86_64` `.dmg`), Linux (`AppImage`, `.deb`, `.tar.gz` + `install.sh`, Arch `PKGBUILD`), `skali-web-v0.9.0.zip`, and `SHA256SUMS.txt`.
