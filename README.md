@@ -24,7 +24,7 @@
 </p>
 
 > [!NOTE]
-> **Public Beta (`v0.9.0`)**: Skali is freshly released and not yet tested on every OS configuration. Feedback and bug reports are very welcome ([open an issue](https://github.com/toorop/skali/issues)). If you need battle-tested stability, check back in a few days for `v1.0.0`.
+> **Public Beta (`v0.9.1`)**: Skali is freshly released and not yet tested on every OS configuration. Feedback and bug reports are very welcome ([open an issue](https://github.com/toorop/skali/issues)). If you need battle-tested stability, check back in a few days for `v1.0.0`.
 
 > *Old Norse `skáli`: the great hall where family and close ones gather around the hearth to share stories.*
 
