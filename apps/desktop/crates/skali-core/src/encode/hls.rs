@@ -264,8 +264,14 @@ where
                 ]);
             }
             HwEncoder::VideoToolbox => {
-                let q = (100u8).saturating_sub(r.crf * 2).clamp(35, 80);
-                cmd.args([&format!("-q:v:{i}"), &q.to_string()]);
+                if cfg!(target_arch = "aarch64") {
+                    let q = (100u8).saturating_sub(r.crf * 2).clamp(35, 80);
+                    cmd.args([&format!("-q:v:{i}"), &q.to_string()]);
+                } else {
+                    // Intel macOS VideoToolbox does not support constant-quality (-q:v); use target bitrate
+                    let target_kbps = (r.maxrate_kbps * 4 / 5).max(500);
+                    cmd.args([&format!("-b:v:{i}"), &format!("{target_kbps}k")]);
+                }
             }
             HwEncoder::Qsv => {
                 cmd.args([&format!("-global_quality:v:{i}"), &r.crf.to_string()]);
