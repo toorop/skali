@@ -4,8 +4,9 @@ use iced::futures::stream::Stream;
 use iced::stream;
 use skali_core::config::InstanceConfig;
 use skali_core::deploy::{
-    BundleSource, DeployEvent, DeployNewParams, DeployResult, deploy_new_instance,
-    destroy_instance, rollback_instance, update_instance,
+    BundleSource, DeployEvent, DeployNewParams, DeployResult, DiscoveredSkaliInstance,
+    adopt_skali_instance, deploy_new_instance, destroy_instance, rollback_instance,
+    update_instance,
 };
 use skali_core::encode::HwAccelPreference;
 use skali_core::ffmpeg::{DownloadProgress, FfmpegBins, download_managed_ffmpeg};
@@ -187,6 +188,38 @@ pub fn destroy_instance_stream(
             .map(|()| name)
             .map_err(|e| e.to_string());
             let _ = sender.send(DestroyStreamEvent::Done(res)).await;
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum AdoptStreamEvent {
+    Progress(DeployEvent),
+    Done(Result<Box<InstanceConfig>, String>),
+}
+
+pub fn adopt_instance_stream(
+    api_token: String,
+    discovered: DiscoveredSkaliInstance,
+    instance_name: Option<String>,
+    existing_api_key: Option<String>,
+) -> impl Stream<Item = AdoptStreamEvent> {
+    stream::channel(
+        32,
+        move |mut sender: mpsc::Sender<AdoptStreamEvent>| async move {
+            let res = adopt_skali_instance(
+                &api_token,
+                &discovered,
+                instance_name,
+                existing_api_key,
+                |ev| {
+                    let _ = sender.try_send(AdoptStreamEvent::Progress(ev));
+                },
+            )
+            .await
+            .map(Box::new)
+            .map_err(|e| e.to_string());
+            let _ = sender.send(AdoptStreamEvent::Done(res)).await;
         },
     )
 }
