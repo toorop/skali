@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 
 use super::FfmpegBins;
+use crate::process::std_command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HwEncoder {
@@ -48,18 +48,24 @@ pub fn detect_hw_encoders(bins: &FfmpegBins) -> Vec<HwEncoder> {
         &[HwEncoder::Nvenc, HwEncoder::Vaapi, HwEncoder::Qsv]
     };
 
-    let mut available = Vec::new();
-    for &enc in candidates {
-        if test_encoder_works(bins, enc) {
-            available.push(enc);
-        }
-    }
+    let results: Vec<(HwEncoder, bool)> = std::thread::scope(|s| {
+        let handles: Vec<_> = candidates
+            .iter()
+            .map(|&enc| s.spawn(move || (enc, test_encoder_works(bins, enc))))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+
+    let mut available: Vec<HwEncoder> = results
+        .into_iter()
+        .filter_map(|(enc, ok)| ok.then_some(enc))
+        .collect();
     available.push(HwEncoder::Cpu);
     available
 }
 
 fn test_encoder_works(bins: &FfmpegBins, enc: HwEncoder) -> bool {
-    let mut cmd = Command::new(&bins.ffmpeg);
+    let mut cmd = std_command(&bins.ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
 
     match enc {

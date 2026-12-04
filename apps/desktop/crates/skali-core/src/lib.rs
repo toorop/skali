@@ -3,6 +3,7 @@ pub mod deploy;
 pub mod encode;
 pub mod ffmpeg;
 pub mod import;
+pub mod process;
 pub mod updates;
 pub mod upload;
 

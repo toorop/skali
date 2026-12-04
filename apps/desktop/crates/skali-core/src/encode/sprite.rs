@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use crate::ffmpeg::FfmpegBins;
+use crate::process::tokio_command;
 
 const TILE_WIDTH: u32 = 160;
 const TILE_HEIGHT: u32 = 90;
@@ -49,7 +49,7 @@ pub async fn generate_sprite_sheet(
         "fps=1/{interval_sec},scale={TILE_WIDTH}:{TILE_HEIGHT}:force_original_aspect_ratio=decrease,pad={TILE_WIDTH}:{TILE_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black,tile={GRID_COLS}x{rows}"
     );
 
-    let out = Command::new(&bins.ffmpeg)
+    let out = tokio_command(&bins.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
         .args([
