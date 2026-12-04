@@ -21,6 +21,8 @@ export const GET: APIRoute = async () => {
 		'',
 		`- [Private, ad-free YouTube alternative](${SITE}/youtube-alternative/): why use Skali instead of YouTube for family archives, client previews, and clean website embeds.`,
 		`- [Skali vs Vimeo, YouTube & Cloudflare Stream](${SITE}/skali-vs-vimeo-youtube/): real storage and bandwidth costs, privacy, 4K HLS quality, and honest trade-offs.`,
+		`- [Self-hosted video platforms compared](${SITE}/self-hosted-video-platforms/): PeerTube, MediaCMS, Jellyfin, Owncast and Skali side by side, what each is built for, what it takes to run, and which one fits which use.`,
+		`- [PeerTube alternative](${SITE}/peertube-alternative/): Skali vs PeerTube for people who want their own video platform without administering a server.`,
 		`- [About Skali](${SITE}/about/): who makes Skali, why it exists, and how to get in touch.`,
 		`- [Legal notice](${SITE}/legal/): publisher and hosting details.`,
 		`- [Terms of use](${SITE}/terms/): MIT licence and self-hosted responsibility.`,

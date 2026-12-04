@@ -110,6 +110,8 @@ export default defineConfig({
 					items: [
 						{ label: 'YouTube alternative', link: '/youtube-alternative/' },
 						{ label: 'Skali vs Vimeo, YouTube & Stream', link: '/skali-vs-vimeo-youtube/' },
+						{ label: 'Self-hosted platforms compared', link: '/self-hosted-video-platforms/' },
+						{ label: 'PeerTube alternative', link: '/peertube-alternative/' },
 					],
 				},
 			],

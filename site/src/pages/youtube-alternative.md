@@ -22,7 +22,7 @@ YouTube works well when you want algorithmic discovery from strangers. It works 
 
 ## How Skali solves this without a server
 
-Most self-hosted YouTube alternatives (like PeerTube or custom NGINX setups) require renting a Linux VPS, managing Docker containers, paying for outbound bandwidth, and maintaining OS updates.
+Most self-hosted YouTube alternatives (like [PeerTube](/peertube-alternative/) or custom NGINX setups) require renting a Linux VPS, managing Docker containers, paying for outbound bandwidth, and maintaining OS updates. See how they compare in [Self-hosted video platforms compared](/self-hosted-video-platforms/).
 
 Skali takes a different path:
 
