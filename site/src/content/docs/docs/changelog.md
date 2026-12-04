@@ -3,6 +3,15 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## Unreleased
+
+- **Free MP4 video downloads (per-video opt-in)**:
+  - Per-video **Allow download** toggle in the admin video editor (`allow_download`, disabled by default; admins/owners can always download).
+  - **Download** button with formatted file size on `/v/:id` and shared video links (hidden in embeds, zero cookies for anonymous or share-link viewers, stateless HMAC download URL with RFC 5987 UTF-8 filename).
+  - **Universal NLE-ready MP4 (no re-encoding)**: the desktop &amp; CLI publisher losslessly remuxes the highest HLS rendition into a standard faststart MP4 (`download/video.mp4`, `-c copy -movflags +faststart`) and uploads large files via chunked R2 multipart uploads (8 MiB parts). Downloads serve that single object in 1 R2 subrequest with full HTTP `Range` resume support on both Workers Free and Paid plans.
+  - **Automatic fallback for existing HLS-only videos**: pre-existing videos without `download/video.mp4` fall back seamlessly to streaming the highest HLS rendition (`init.mp4` + ordered `.m4s` segments) with no re-encoding required.
+  - Expand-only D1 migration `0003_video_download.sql` applied automatically on 1-click deploy and update.
+
 ## v0.9.0 Public Beta (December 2026)
 
 First public beta release of Skali, open for real-world testing and community feedback ahead of v1.0.0.
