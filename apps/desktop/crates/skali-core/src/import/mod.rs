@@ -31,6 +31,8 @@ pub struct ImportMetadata {
     pub chapters: Vec<ChapterInput>,
     #[serde(default)]
     pub collection_ids: Vec<String>,
+    #[serde(default)]
+    pub allow_download: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -79,6 +79,9 @@ enum Commands {
         out: PathBuf,
         #[arg(long)]
         cpu_only: bool,
+        /// Also remux a lossless faststart MP4 (`download/video.mp4`)
+        #[arg(long)]
+        allow_download: bool,
     },
     /// Encode and upload one or more videos directly to R2 via Skali
     Publish {
@@ -91,6 +94,9 @@ enum Commands {
         metadata: Option<PathBuf>,
         #[arg(long)]
         cpu_only: bool,
+        /// Generate and upload a standard MP4 download and enable download on the video
+        #[arg(long)]
+        allow_download: bool,
     },
     /// Resume any unfinished jobs from the persistent queue
     Resume,
@@ -215,6 +221,9 @@ enum ImportCommands {
         force: bool,
         #[arg(long)]
         cpu_only: bool,
+        /// Generate and upload a standard MP4 download and enable download on imported videos
+        #[arg(long)]
+        allow_download: bool,
     },
 }
 
@@ -357,6 +366,7 @@ async fn main() -> Result<()> {
                 limit,
                 force,
                 cpu_only,
+                allow_download,
             } => {
                 let ytdlp = locate_ytdlp(&cfg).context(
                     "yt-dlp not found. Run `skali ytdlp download` or install yt-dlp first.",
@@ -462,6 +472,7 @@ async fn main() -> Result<()> {
                         },
                         inst.name.clone(),
                         preset.into(),
+                        allow_download,
                     )?;
 
                     let res = run_publish_job(
@@ -499,6 +510,7 @@ async fn main() -> Result<()> {
             preset,
             out,
             cpu_only,
+            allow_download,
         } => {
             let bins = locate_ffmpeg(&cfg).context("FFmpeg not found")?;
             let probe = probe_media(&bins, &file)?;
@@ -508,15 +520,16 @@ async fn main() -> Result<()> {
                 *detect_hw_encoders(&bins).first().unwrap_or(&HwEncoder::Cpu)
             };
             let plan = EncodePlan::from_probe(&probe, preset.into(), encoder);
-            let res = encode_video_package(&bins, &file, &out, &probe, &plan, |p| {
-                eprint!(
-                    "\r{} — {:.1}% {}   ",
-                    p.stage,
-                    p.percent,
-                    p.speed.as_deref().unwrap_or("")
-                );
-            })
-            .await?;
+            let res =
+                encode_video_package(&bins, &file, &out, &probe, &plan, allow_download, |p| {
+                    eprint!(
+                        "\r{} — {:.1}% {}   ",
+                        p.stage,
+                        p.percent,
+                        p.speed.as_deref().unwrap_or("")
+                    );
+                })
+                .await?;
             eprintln!();
             println!(
                 "Done! Master: {} ({} bytes, {} thumbnails, sprite: {})",
@@ -533,6 +546,7 @@ async fn main() -> Result<()> {
             instance,
             metadata,
             cpu_only,
+            allow_download,
         } => {
             if files.is_empty() {
                 anyhow::bail!("Provide at least one video file");
@@ -552,7 +566,8 @@ async fn main() -> Result<()> {
             let items = src.discover()?;
             let mut queue = PublishQueue::load()?;
 
-            for item in items {
+            for mut item in items {
+                item.metadata.allow_download |= allow_download;
                 let mut job = PublishQueue::new_job(
                     item.video_path,
                     inst.name.clone(),

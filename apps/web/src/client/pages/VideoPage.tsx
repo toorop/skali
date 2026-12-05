@@ -186,11 +186,20 @@ export function VideoPage() {
             <a
               href={playback.downloadUrl}
               download
-              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+              title={!video.allowDownload ? t('video.downloadAdminOnlyHint') : undefined}
+              className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)] ${
+                !video.allowDownload
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                  : 'bg-[var(--surface)]'
+              }`}
             >
-              <Download className="h-3.5 w-3.5" />
+              {!video.allowDownload ? (
+                <Lock className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
               <span>
-                {t('video.download')}
+                {!video.allowDownload ? t('video.downloadAdminOnly') : t('video.download')}
                 {playback.downloadSizeBytes ? (
                   <span className="ml-1 text-[var(--muted)] tabular-nums">
                     ({formatFileSize(playback.downloadSizeBytes, locale)})

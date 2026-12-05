@@ -58,6 +58,7 @@ export interface VideoChapter {
 
 export interface VideoDetail extends VideoSummary {
   selectedThumbnailKey?: string | null;
+  hasStandardDownload?: boolean;
   autoThumbnails?: Array<{ key: string; url: string }>;
   chapters: VideoChapter[];
   tagItems: Array<{ id: string; name: string; slug: string }>;

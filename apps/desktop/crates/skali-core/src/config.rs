@@ -78,6 +78,8 @@ pub struct AppConfig {
     pub cloudflare_api_token: Option<String>,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    #[serde(default)]
+    pub default_allow_download: bool,
 }
 
 fn default_upload_concurrency() -> usize {
@@ -111,6 +113,7 @@ impl Default for AppConfig {
             debug_log_to_file: false,
             cloudflare_api_token: None,
             ui_scale: default_ui_scale(),
+            default_allow_download: false,
         }
     }
 }

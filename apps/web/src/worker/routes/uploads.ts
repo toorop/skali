@@ -42,6 +42,7 @@ const initUploadSchema = z.object({
   autoThumbnails: z.array(z.string().max(120)).max(10).optional(),
   preferredThumbnail: z.string().max(120).nullable().optional(),
   hasSprite: z.boolean().optional().default(true),
+  allowDownload: z.boolean().optional().default(false),
 });
 
 uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUploadSchema), async (c) => {
@@ -87,7 +88,7 @@ uploadRoutes.post('/init', requireScope('upload'), zValidator('json', initUpload
     autoThumbnailsJson: JSON.stringify(safeAutoThumbs.map((p) => `${r2Prefix}/${p}`)),
     allowComments: true,
     allowEmbed: true,
-    allowDownload: false,
+    allowDownload: input.allowDownload,
     mediaVersion: 1,
     createdAt: now,
     updatedAt: now,

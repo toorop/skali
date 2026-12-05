@@ -196,6 +196,7 @@ impl PublishQueue {
         source: YoutubeJobSource,
         instance_name: String,
         preset: EncodePreset,
+        allow_download: bool,
     ) -> Result<PublishJob> {
         let id = Uuid::new_v4().to_string();
         let work_dir = AppConfig::data_dir()?.join("jobs").join(&id);
@@ -205,6 +206,7 @@ impl PublishQueue {
             } else {
                 Some(source.title_hint.trim().to_string())
             },
+            allow_download,
             ..Default::default()
         };
         Ok(PublishJob {
@@ -282,6 +284,7 @@ struct InitUploadRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     preferred_thumbnail: Option<String>,
     has_sprite: bool,
+    allow_download: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -861,16 +864,23 @@ where
             src_h = probe.height,
             "Starting HLS encoding"
         );
-        let enc_out =
-            encode_video_package(bins, &job.source_path, &job.work_dir, &probe, &plan, |p| {
+        let enc_out = encode_video_package(
+            bins,
+            &job.source_path,
+            &job.work_dir,
+            &probe,
+            &plan,
+            job.metadata.allow_download,
+            |p| {
                 on_event(PublishEvent::EncodeProgress {
                     job_id: job_id.clone(),
                     percent: p.percent,
                     speed: p.speed,
                     stage: p.stage,
                 });
-            })
-            .await?;
+            },
+        )
+        .await?;
 
         job.auto_thumbnails = enc_out.auto_thumbnails;
         job.has_sprite = enc_out.has_sprite;
@@ -939,6 +949,7 @@ where
                 auto_thumbnails: job.auto_thumbnails.clone(),
                 preferred_thumbnail: job.preferred_thumbnail.clone(),
                 has_sprite: job.has_sprite,
+                allow_download: job.metadata.allow_download,
             };
             let init_res = client.init_upload(&init_req).await?;
             job.remote_video_id = Some(init_res.video_id.clone());
@@ -950,15 +961,19 @@ where
 
     // Step 3: Collect all generated files & skip already uploaded ones (resumable!)
     let mut all_files = list_package_files(&job.work_dir)?;
-    if !job.supports_download {
+    if !job.metadata.allow_download || !job.supports_download {
         let skipped = all_files
             .iter()
             .filter(|(rel, _, _)| rel.starts_with("download/"))
             .count();
         if skipped > 0 {
-            tracing::info!(
-                "Server does not support download/video.mp4 yet; skipping MP4 download upload"
-            );
+            if !job.metadata.allow_download {
+                tracing::info!("Download disabled for this job; skipping download/ artifacts");
+            } else {
+                tracing::info!(
+                    "Server does not support download/video.mp4 yet; skipping MP4 download upload"
+                );
+            }
             all_files.retain(|(rel, _, _)| !rel.starts_with("download/"));
         }
     }

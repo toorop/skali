@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Share2, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Check, ExternalLink, Share2, Trash2, Upload, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../../i18n';
@@ -52,6 +52,7 @@ export function VideoEditorPanel({
   const [allowComments, setAllowComments] = useState(true);
   const [allowEmbed, setAllowEmbed] = useState(true);
   const [allowDownload, setAllowDownload] = useState(false);
+  const [hasStandardDownload, setHasStandardDownload] = useState<boolean | undefined>(undefined);
   const [selectedThumbnailKey, setSelectedThumbnailKey] = useState<string | null>(null);
   const [currentThumbUrl, setCurrentThumbUrl] = useState<string | null>(null);
   const [autoThumbnails, setAutoThumbnails] = useState<Array<{ key: string; url: string }>>([]);
@@ -86,6 +87,7 @@ export function VideoEditorPanel({
         setAllowComments(v.allowComments);
         setAllowEmbed(v.allowEmbed);
         setAllowDownload(Boolean(v.allowDownload));
+        setHasStandardDownload(v.hasStandardDownload);
         setSelectedThumbnailKey(v.selectedThumbnailKey ?? null);
         setCurrentThumbUrl(v.thumbnailUrl);
         setAutoThumbnails(v.autoThumbnails ?? []);
@@ -541,6 +543,13 @@ export function VideoEditorPanel({
             <span>{t('admin.allowDownload')}</span>
           </label>
         </div>
+
+        {allowDownload && hasStandardDownload === false && (
+          <div className="flex items-start gap-2.5 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <p>{t('admin.allowDownloadNoMp4Warning')}</p>
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-3 border-t pt-4">
           {savedNotice && (

@@ -58,7 +58,7 @@ async fn encodes_synthetic_video_to_hls_fmp4_thumbs_and_sprite() {
     let plan = EncodePlan::from_probe(&probe, EncodePreset::Auto4k, HwEncoder::Cpu);
     assert_eq!(plan.renditions.len(), 1);
 
-    let enc = encode_video_package(&bins, &src_mp4, &out_dir, &probe, &plan, |_| {})
+    let enc = encode_video_package(&bins, &src_mp4, &out_dir, &probe, &plan, true, |_| {})
         .await
         .unwrap();
 
@@ -90,6 +90,15 @@ async fn encodes_synthetic_video_to_hls_fmp4_thumbs_and_sprite() {
     let vtt = fs::read_to_string(out_dir.join("sprite/sprite.vtt")).unwrap();
     assert!(vtt.contains("WEBVTT"));
     assert!(vtt.contains("sprite.webp#xywh="));
+
+    // When allow_download is false, no download/ directory or MP4 is generated
+    let no_dl_dir = tmp_dir.join("package_no_dl");
+    let enc_no_dl = encode_video_package(&bins, &src_mp4, &no_dl_dir, &probe, &plan, false, |_| {})
+        .await
+        .unwrap();
+    assert!(enc_no_dl.master_playlist.exists());
+    assert!(!enc_no_dl.has_download);
+    assert!(!no_dl_dir.join("download").exists());
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
