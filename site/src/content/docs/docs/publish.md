@@ -46,10 +46,15 @@ Skali inspects every video with **FFprobe** (resolution, frame rate, duration, c
 ## What gets generated per video
 
 - **Adaptive HLS fMP4 (CMAF)** segments and master/variant playlists (compatible natively with Safari, iOS, AirPlay, and `hls.js` everywhere else).
+- **Optional lossless faststart MP4 (`download/video.mp4`)**: generated **only when "Allow download (MP4)" is checked** for the video (unchecked by default so you do not spend ~1/3 extra R2 storage on videos that are stream-only). You can toggle it per video in the Publish queue or YouTube import bar, set a global default in **Settings**, or pass `--allow-download` in the CLI (`skali publish`, `skali import youtube`, `skali encode`).
 - **5 automatic WebP thumbnails** extracted across the timeline so you can pick the best cover frame (or upload a custom one in `/admin`).
 - **WebVTT timeline sprite sheet** for instant visual scrubbing previews when hovering the progress bar.
 - **Original shooting date (`recorded_at`)** extracted from container metadata so your library sorts chronologically when you want it to.
 
 ## Resumable parallel uploads
 
-Uploads go **directly from your computer to your Cloudflare R2 bucket** using short-lived presigned URLs issued by your Worker. If your connection drops mid-upload, Skali persists queue state locally and resumes where it left off without re-encoding or re-uploading completed segments.
+Uploads stream **from your computer to your Cloudflare R2 bucket** (via presigned S3 URLs or directly through your Worker's R2 binding in 1-click deployments):
+
+- **Live byte progress &amp; throughput**: track exact uploaded volume and live transfer speed (`18.4 / 23.4 GB (79%) · 10.2 MB/s`), updated continuously after every file and every 8 MiB multipart chunk.
+- **Large files &amp; 4K stability**: files over 20 MiB automatically use chunked R2 multipart uploads (8 MiB parts, up to 3 parts in parallel) to stay cleanly within Cloudflare Workers Free Plan limits.
+- **Crash-safe checkpoints**: Skali saves your queue (`queue.json`) at every milestone (download, encoding, upload init, each small-file batch, and each multipart file). If your connection drops or the app closes mid-upload, resuming skips encoding and every already-uploaded file.
