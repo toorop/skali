@@ -1,13 +1,12 @@
 use anyhow::{Context, Result};
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const MULTIPART_THRESHOLD_BYTES: u64 = 20 * 1024 * 1024; // 20 MiB -> switch to R2 multipart upload
@@ -51,6 +50,9 @@ pub enum PublishEvent {
         uploaded_bytes: u64,
         total_bytes: u64,
     },
+    /// Emitted at key milestones (download done, encode done, init_upload, each batch / large file)
+    /// so callers can persist `queue.json` and resume without repeating completed work.
+    JobCheckpointed(Box<PublishJob>),
     Completed {
         job_id: String,
         video_id: String,
@@ -546,11 +548,45 @@ impl SkaliClient {
                 Ok(resp) if attempt >= 4 || resp.status().is_client_error() => {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
+                    tracing::warn!(
+                        file = %file_path.display(),
+                        attempt = attempt,
+                        status = %status,
+                        "PUT file failed permanently"
+                    );
                     anyhow::bail!("PUT failed ({status}): {body}");
                 }
-                Err(err) if attempt >= 4 => return Err(err.into()),
-                _ => {
-                    tokio::time::sleep(Duration::from_millis(400 * (1 << (attempt - 1)))).await;
+                Ok(resp) => {
+                    let status = resp.status();
+                    let backoff_ms = 400 * (1u64 << (attempt - 1));
+                    tracing::warn!(
+                        file = %file_path.display(),
+                        attempt = attempt,
+                        status = %status,
+                        backoff_ms = backoff_ms,
+                        "PUT file returned server error; retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                }
+                Err(err) if attempt >= 4 => {
+                    tracing::warn!(
+                        file = %file_path.display(),
+                        attempt = attempt,
+                        error = %err,
+                        "PUT file failed after max retries"
+                    );
+                    return Err(err.into());
+                }
+                Err(err) => {
+                    let backoff_ms = 400 * (1u64 << (attempt - 1));
+                    tracing::warn!(
+                        file = %file_path.display(),
+                        attempt = attempt,
+                        error = %err,
+                        backoff_ms = backoff_ms,
+                        "PUT file network error; retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }
@@ -622,11 +658,53 @@ impl SkaliClient {
                 Ok(resp) if attempt >= 4 || resp.status().is_client_error() => {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
+                    tracing::warn!(
+                        video_id = %video_id,
+                        path = %rel_path,
+                        part = part_number,
+                        attempt = attempt,
+                        status = %status,
+                        "Multipart part failed permanently"
+                    );
                     anyhow::bail!("Multipart part {part_number} failed ({status}): {body}");
                 }
-                Err(err) if attempt >= 4 => return Err(err.into()),
-                _ => {
-                    tokio::time::sleep(Duration::from_millis(500 * (1 << (attempt - 1)))).await;
+                Ok(resp) => {
+                    let status = resp.status();
+                    let backoff_ms = 500 * (1u64 << (attempt - 1));
+                    tracing::warn!(
+                        video_id = %video_id,
+                        path = %rel_path,
+                        part = part_number,
+                        attempt = attempt,
+                        status = %status,
+                        backoff_ms = backoff_ms,
+                        "Multipart part returned server error; retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                }
+                Err(err) if attempt >= 4 => {
+                    tracing::warn!(
+                        video_id = %video_id,
+                        path = %rel_path,
+                        part = part_number,
+                        attempt = attempt,
+                        error = %err,
+                        "Multipart part failed after max retries"
+                    );
+                    return Err(err.into());
+                }
+                Err(err) => {
+                    let backoff_ms = 500 * (1u64 << (attempt - 1));
+                    tracing::warn!(
+                        video_id = %video_id,
+                        path = %rel_path,
+                        part = part_number,
+                        attempt = attempt,
+                        error = %err,
+                        backoff_ms = backoff_ms,
+                        "Multipart part network error; retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }
@@ -683,8 +761,9 @@ impl SkaliClient {
         video_id: &str,
         rel_path: &str,
         file_path: &Path,
+        part_concurrency: usize,
         mut on_part_bytes: P,
-    ) -> Result<()>
+    ) -> Result<usize>
     where
         P: FnMut(u64),
     {
@@ -693,43 +772,66 @@ impl SkaliClient {
             .create_multipart(video_id, rel_path, content_type)
             .await?;
 
+        let max_in_flight = part_concurrency.clamp(1, 3);
         let upload_res: Result<Vec<MultipartPart>> = async {
             let mut file = tokio::fs::File::open(file_path)
                 .await
                 .with_context(|| format!("Failed opening {}", file_path.display()))?;
             let mut parts = Vec::new();
-            let mut part_number: u32 = 1;
+            let mut in_flight = FuturesUnordered::new();
+            let mut next_part_number: u32 = 1;
+            let mut eof = false;
 
             loop {
-                let mut chunk = Vec::with_capacity(MULTIPART_PART_SIZE_BYTES);
-                let mut reader = (&mut file).take(MULTIPART_PART_SIZE_BYTES as u64);
-                let n = reader.read_to_end(&mut chunk).await?;
-                if n == 0 {
-                    break;
+                while !eof && in_flight.len() < max_in_flight {
+                    let mut chunk = Vec::with_capacity(MULTIPART_PART_SIZE_BYTES);
+                    let mut reader = (&mut file).take(MULTIPART_PART_SIZE_BYTES as u64);
+                    let n = reader.read_to_end(&mut chunk).await?;
+                    if n == 0 {
+                        eof = true;
+                        break;
+                    }
+                    let part_number = next_part_number;
+                    next_part_number += 1;
+                    let uid = upload_id.as_str();
+                    in_flight.push(async move {
+                        let part = self
+                            .upload_multipart_part_with_retry(
+                                video_id,
+                                rel_path,
+                                uid,
+                                part_number,
+                                chunk,
+                            )
+                            .await?;
+                        Ok::<(MultipartPart, u64), anyhow::Error>((part, n as u64))
+                    });
                 }
-                let part = self
-                    .upload_multipart_part_with_retry(
-                        video_id,
-                        rel_path,
-                        &upload_id,
-                        part_number,
-                        chunk,
-                    )
-                    .await?;
-                parts.push(part);
-                on_part_bytes(n as u64);
-                part_number += 1;
+
+                match in_flight.next().await {
+                    Some(Ok((part, bytes))) => {
+                        parts.push(part);
+                        on_part_bytes(bytes);
+                    }
+                    Some(Err(err)) => {
+                        in_flight.clear();
+                        return Err(err);
+                    }
+                    None => break,
+                }
             }
 
             if parts.is_empty() {
                 anyhow::bail!("Cannot multipart-upload empty file {}", file_path.display());
             }
+            parts.sort_by_key(|p| p.part_number);
             Ok(parts)
         }
         .await;
 
         match upload_res {
             Ok(parts) => {
+                let part_count = parts.len();
                 if let Err(err) = self
                     .complete_multipart(video_id, rel_path, &upload_id, parts)
                     .await
@@ -737,7 +839,13 @@ impl SkaliClient {
                     self.abort_multipart(video_id, rel_path, &upload_id).await;
                     return Err(err);
                 }
-                Ok(())
+                tracing::info!(
+                    video_id = %video_id,
+                    path = %rel_path,
+                    parts = part_count,
+                    "Completed R2 multipart upload"
+                );
+                Ok(part_count)
             }
             Err(err) => {
                 self.abort_multipart(video_id, rel_path, &upload_id).await;
@@ -821,7 +929,10 @@ where
                 job.preferred_thumbnail = Some("thumbs/cover.webp".to_string());
             }
         }
+        on_event(PublishEvent::JobCheckpointed(Box::new(job.clone())));
     }
+
+    let job_started = Instant::now();
 
     let probe: MediaProbe = probe_media(bins, &job.source_path)?;
     let default_title = job
@@ -850,6 +961,7 @@ where
     let master_path = job.work_dir.join("hls").join("master.m3u8");
     if !master_path.exists() {
         job.status = JobStatus::Encoding;
+        let encode_started = Instant::now();
         let encoder = match hw_pref {
             HwAccelPreference::CpuOnly => HwEncoder::Cpu,
             HwAccelPreference::Auto => *detect_hw_encoders(bins).first().unwrap_or(&HwEncoder::Cpu),
@@ -862,6 +974,7 @@ where
             renditions = plan.renditions.len(),
             src_w = probe.width,
             src_h = probe.height,
+            allow_download = job.metadata.allow_download,
             "Starting HLS encoding"
         );
         let enc_out = encode_video_package(
@@ -885,6 +998,19 @@ where
         job.auto_thumbnails = enc_out.auto_thumbnails;
         job.has_sprite = enc_out.has_sprite;
         job.total_size_bytes = enc_out.total_size_bytes;
+        tracing::info!(
+            job_id = %job_id,
+            elapsed_sec = encode_started.elapsed().as_secs(),
+            total_size_bytes = job.total_size_bytes,
+            has_download = enc_out.has_download,
+            has_sprite = job.has_sprite,
+            "Encoding finished"
+        );
+    } else {
+        tracing::info!(
+            job_id = %job_id,
+            "Skipping encoding: existing HLS package found in work_dir"
+        );
     }
 
     // Pre-generate 1200x630 OpenGraph JPEG card (`thumbs/og.jpg`) from the cover thumbnail + title
@@ -912,10 +1038,19 @@ where
 
     // Step 2: Init upload on Skali server if not already created
     job.status = JobStatus::Uploading;
+    on_event(PublishEvent::JobCheckpointed(Box::new(job.clone())));
     let client = Arc::new(SkaliClient::from_instance(instance)?);
 
     let video_id = match &job.remote_video_id {
-        Some(existing) => existing.clone(),
+        Some(existing) => {
+            tracing::info!(
+                job_id = %job_id,
+                video_id = %existing,
+                already_uploaded = job.uploaded_files.len(),
+                "Resuming upload for existing remote video"
+            );
+            existing.clone()
+        }
         None => {
             let chapters: Vec<ChapterInput> = if !job.metadata.chapters.is_empty() {
                 job.metadata.chapters.clone()
@@ -955,6 +1090,15 @@ where
             job.remote_video_id = Some(init_res.video_id.clone());
             job.supports_download = init_res.supports_download;
             job.supports_multipart = init_res.supports_multipart;
+            tracing::info!(
+                job_id = %job_id,
+                video_id = %init_res.video_id,
+                supports_download = init_res.supports_download,
+                supports_multipart = init_res.supports_multipart,
+                allow_download = job.metadata.allow_download,
+                "Upload initialized on server"
+            );
+            on_event(PublishEvent::JobCheckpointed(Box::new(job.clone())));
             init_res.video_id
         }
     };
@@ -995,97 +1139,171 @@ where
         .into_iter()
         .partition(|(_, _, sz)| job.supports_multipart && *sz > MULTIPART_THRESHOLD_BYTES);
 
-    let uploaded_count = Arc::new(Mutex::new(job.uploaded_files.len()));
-    let uploaded_bytes = Arc::new(Mutex::new(already_bytes));
-    let completed_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut uploaded_count = job.uploaded_files.len();
+    let mut uploaded_bytes = already_bytes;
 
-    // Process small files in presign batches of 50
-    for chunk in small_pending.chunks(50) {
-        let req_files: Vec<PresignFileReq> = chunk
-            .iter()
-            .map(|(rel, _, sz)| PresignFileReq {
-                path: rel.clone(),
-                size_bytes: *sz,
-            })
-            .collect();
+    // Emit initial upload progress immediately so UI switches to byte counter right away
+    on_event(PublishEvent::UploadProgress {
+        job_id: job_id.clone(),
+        uploaded_files: uploaded_count,
+        total_files,
+        uploaded_bytes,
+        total_bytes,
+    });
 
-        let signed = client.presign_batch(&video_id, req_files).await?;
-        let tasks: Vec<(PresignUrlItem, PathBuf, u64)> = signed
-            .into_iter()
-            .filter_map(|item| {
-                chunk
-                    .iter()
-                    .find(|(rel, _, _)| rel == &item.path)
-                    .map(|(_, abs, sz)| (item, abs.clone(), *sz))
-            })
-            .collect();
+    // Process small files in presign batches of 50, streaming progress as each file completes
+    if !small_pending.is_empty() {
+        let small_bytes: u64 = small_pending.iter().map(|(_, _, sz)| *sz).sum();
+        let small_started = Instant::now();
+        tracing::info!(
+            job_id = %job_id,
+            video_id = %video_id,
+            files = small_pending.len(),
+            bytes = small_bytes,
+            "Starting small-files upload phase"
+        );
 
-        let results: Vec<Result<(String, u64)>> = stream::iter(tasks)
-            .map(|(item, abs_path, size)| {
-                let c = Arc::clone(&client);
-                async move {
-                    c.put_file_with_retry(&item.put_url, &item.content_type, &abs_path)
-                        .await?;
-                    Ok((item.path, size))
+        for chunk in small_pending.chunks(50) {
+            let req_files: Vec<PresignFileReq> = chunk
+                .iter()
+                .map(|(rel, _, sz)| PresignFileReq {
+                    path: rel.clone(),
+                    size_bytes: *sz,
+                })
+                .collect();
+
+            let signed = client.presign_batch(&video_id, req_files).await?;
+            let tasks: Vec<(PresignUrlItem, PathBuf, u64)> = signed
+                .into_iter()
+                .filter_map(|item| {
+                    chunk
+                        .iter()
+                        .find(|(rel, _, _)| rel == &item.path)
+                        .map(|(_, abs, sz)| (item, abs.clone(), *sz))
+                })
+                .collect();
+
+            let mut batch_stream = stream::iter(tasks)
+                .map(|(item, abs_path, size)| {
+                    let c = Arc::clone(&client);
+                    async move {
+                        c.put_file_with_retry(&item.put_url, &item.content_type, &abs_path)
+                            .await?;
+                        Ok::<(String, u64), anyhow::Error>((item.path, size))
+                    }
+                })
+                .buffer_unordered(concurrency.clamp(1, 16));
+
+            let mut batch_err: Option<anyhow::Error> = None;
+            let mut batch_completed_any = false;
+            while let Some(res) = batch_stream.next().await {
+                match res {
+                    Ok((rel, sz)) => {
+                        uploaded_count += 1;
+                        uploaded_bytes += sz;
+                        job.uploaded_files.insert(rel);
+                        batch_completed_any = true;
+                        on_event(PublishEvent::UploadProgress {
+                            job_id: job_id.clone(),
+                            uploaded_files: uploaded_count,
+                            total_files,
+                            uploaded_bytes,
+                            total_bytes,
+                        });
+                    }
+                    Err(err) => {
+                        if batch_err.is_none() {
+                            batch_err = Some(err);
+                        }
+                    }
                 }
-            })
-            .buffer_unordered(concurrency.clamp(1, 16))
-            .collect()
-            .await;
-
-        for r in results {
-            let (rel, sz) = r?;
-            {
-                let mut uc = uploaded_count.lock().await;
-                let mut ub = uploaded_bytes.lock().await;
-                *uc += 1;
-                *ub += sz;
-                completed_paths.lock().await.push(rel.clone());
-                job.uploaded_files.insert(rel);
-                on_event(PublishEvent::UploadProgress {
-                    job_id: job_id.clone(),
-                    uploaded_files: *uc,
-                    total_files,
-                    uploaded_bytes: *ub,
-                    total_bytes,
-                });
             }
+
+            if batch_completed_any {
+                on_event(PublishEvent::JobCheckpointed(Box::new(job.clone())));
+            }
+            if let Some(err) = batch_err {
+                return Err(err);
+            }
+        }
+
+        tracing::info!(
+            job_id = %job_id,
+            video_id = %video_id,
+            files = small_pending.len(),
+            bytes = small_bytes,
+            elapsed_sec = small_started.elapsed().as_secs(),
+            "Finished small-files upload phase"
+        );
+    }
+
+    // Upload large files (> 20 MiB) via chunked R2 multipart upload with bounded parallel parts
+    if !large_pending.is_empty() {
+        let large_bytes: u64 = large_pending.iter().map(|(_, _, sz)| *sz).sum();
+        let part_concurrency = concurrency.clamp(1, 3);
+        tracing::info!(
+            job_id = %job_id,
+            video_id = %video_id,
+            files = large_pending.len(),
+            bytes = large_bytes,
+            part_concurrency = part_concurrency,
+            "Starting multipart upload phase"
+        );
+
+        for (rel, abs_path, sz) in large_pending {
+            let file_started = Instant::now();
+            tracing::info!(
+                job_id = %job_id,
+                video_id = %video_id,
+                path = %rel,
+                size_bytes = sz,
+                "Starting multipart file upload"
+            );
+            let mut current_uploaded_bytes = uploaded_bytes;
+            let parts_uploaded = client
+                .upload_file_multipart(&video_id, &rel, &abs_path, part_concurrency, |delta| {
+                    current_uploaded_bytes += delta;
+                    on_event(PublishEvent::UploadProgress {
+                        job_id: job_id.clone(),
+                        uploaded_files: uploaded_count,
+                        total_files,
+                        uploaded_bytes: current_uploaded_bytes,
+                        total_bytes,
+                    });
+                })
+                .await?;
+
+            uploaded_count += 1;
+            uploaded_bytes = current_uploaded_bytes;
+            job.uploaded_files.insert(rel.clone());
+            tracing::info!(
+                job_id = %job_id,
+                video_id = %video_id,
+                path = %rel,
+                size_bytes = sz,
+                parts = parts_uploaded,
+                elapsed_sec = file_started.elapsed().as_secs(),
+                "Finished multipart file upload"
+            );
+            on_event(PublishEvent::UploadProgress {
+                job_id: job_id.clone(),
+                uploaded_files: uploaded_count,
+                total_files,
+                uploaded_bytes,
+                total_bytes,
+            });
+            on_event(PublishEvent::JobCheckpointed(Box::new(job.clone())));
         }
     }
 
-    // Upload large files (e.g., standard MP4 > 20 MiB) via chunked R2 multipart upload
-    for (rel, abs_path, _sz) in large_pending {
-        let mut current_uploaded_bytes = *uploaded_bytes.lock().await;
-        let current_uploaded_files = *uploaded_count.lock().await;
-        client
-            .upload_file_multipart(&video_id, &rel, &abs_path, |delta| {
-                current_uploaded_bytes += delta;
-                on_event(PublishEvent::UploadProgress {
-                    job_id: job_id.clone(),
-                    uploaded_files: current_uploaded_files,
-                    total_files,
-                    uploaded_bytes: current_uploaded_bytes,
-                    total_bytes,
-                });
-            })
-            .await?;
-
-        let mut uc = uploaded_count.lock().await;
-        let mut ub = uploaded_bytes.lock().await;
-        *uc += 1;
-        *ub = current_uploaded_bytes;
-        completed_paths.lock().await.push(rel.clone());
-        job.uploaded_files.insert(rel);
-        on_event(PublishEvent::UploadProgress {
-            job_id: job_id.clone(),
-            uploaded_files: *uc,
-            total_files,
-            uploaded_bytes: *ub,
-            total_bytes,
-        });
-    }
-
     // Step 4: Finalize upload
+    tracing::info!(
+        job_id = %job_id,
+        video_id = %video_id,
+        total_files = total_files,
+        total_bytes = total_bytes,
+        "Finalizing video upload on server"
+    );
     let complete = client
         .complete_upload(
             &video_id,
@@ -1105,6 +1323,7 @@ where
         job_id = %job_id,
         video_id = %video_id,
         total_bytes = total_bytes,
+        elapsed_sec = job_started.elapsed().as_secs(),
         "Upload completed cleanly"
     );
 

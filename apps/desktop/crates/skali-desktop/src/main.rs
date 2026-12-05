@@ -221,8 +221,10 @@ struct App {
     config: AppConfig,
     queue: PublishQueue,
     progress: HashMap<String, JobProgressUi>,
+    upload_speed: HashMap<String, (Instant, u64, f64)>,
     running_job_id: Option<String>,
     running_job_handle: Option<iced::task::Handle>,
+    picking_files: bool,
     hovering_file: bool,
     publish_notice: Option<String>,
 
@@ -478,6 +480,7 @@ impl App {
         if queue_dirty {
             let _ = queue.save();
         }
+        cleanup_orphan_job_dirs(&queue);
         let custom_ffmpeg_input = config
             .custom_ffmpeg_path
             .as_ref()
@@ -509,8 +512,10 @@ impl App {
             config,
             queue,
             progress: HashMap::new(),
+            upload_speed: HashMap::new(),
             running_job_id: None,
             running_job_handle: None,
+            picking_files: false,
             hovering_file: false,
             publish_notice: None,
             window_maximized: false,
@@ -715,6 +720,19 @@ impl App {
                 rejected.push(name);
                 continue;
             }
+            let already_queued = self.queue.jobs.iter().any(|j| {
+                j.status != JobStatus::Completed
+                    && j.instance_name == inst_name
+                    && j.source_path == path
+            });
+            if already_queued {
+                tracing::info!(
+                    path = %path.display(),
+                    instance = %inst_name,
+                    "Skipping duplicate video already active in queue"
+                );
+                continue;
+            }
             if let Ok(job) = PublishQueue::new_job(
                 path,
                 inst_name.clone(),
@@ -724,6 +742,14 @@ impl App {
                     ..Default::default()
                 },
             ) {
+                tracing::info!(
+                    job_id = %job.id,
+                    source = %job.source_path.display(),
+                    instance = %job.instance_name,
+                    preset = ?job.preset,
+                    allow_download = job.metadata.allow_download,
+                    "Enqueued video publish job"
+                );
                 self.queue.jobs.push(job);
                 added += 1;
             }
@@ -786,13 +812,22 @@ impl App {
         };
 
         self.running_job_id = Some(job.id.clone());
+        self.upload_speed.remove(&job.id);
         self.queue.jobs[idx].status = if job.youtube_source.is_some()
             && (job.source_path.as_os_str().is_empty() || !job.source_path.exists())
         {
             JobStatus::Downloading
+        } else if job.work_dir.join("hls").join("master.m3u8").exists() {
+            JobStatus::Uploading
         } else {
             JobStatus::Encoding
         };
+        tracing::info!(
+            job_id = %job.id,
+            status = ?self.queue.jobs[idx].status,
+            instance = %job.instance_name,
+            "Launching queued publish job"
+        );
         let _ = self.queue.save();
 
         let (task, handle) = Task::run(
@@ -862,9 +897,10 @@ impl App {
                 Task::none()
             }
             Message::PickFiles => {
-                if self.ffmpeg_bins.is_none() {
+                if self.ffmpeg_bins.is_none() || self.picking_files {
                     return Task::none();
                 }
+                self.picking_files = true;
                 Task::perform(
                     async {
                         let files = rfd::AsyncFileDialog::new()
@@ -881,6 +917,7 @@ impl App {
                 )
             }
             Message::FilesPicked(paths) => {
+                self.picking_files = false;
                 self.enqueue_paths(paths);
                 Task::none()
             }
@@ -986,6 +1023,7 @@ impl App {
             }
             Message::StartQueue => self.launch_next_pending_job(),
             Message::CancelJob(job_id) => {
+                tracing::info!(job_id = %job_id, "Cancelling publish job");
                 if self.running_job_id.as_deref() == Some(&job_id) {
                     if let Some(handle) = self.running_job_handle.take() {
                         handle.abort();
@@ -993,6 +1031,7 @@ impl App {
                     self.running_job_id = None;
                 }
                 self.progress.remove(&job_id);
+                self.upload_speed.remove(&job_id);
                 if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
                     let _ = std::fs::remove_dir_all(&job.work_dir);
                 }
@@ -1001,6 +1040,7 @@ impl App {
                 Task::none()
             }
             Message::RetryJob(job_id) => {
+                tracing::info!(job_id = %job_id, "Retrying publish job");
                 if let Some(j) = self.queue.jobs.iter_mut().find(|j| j.id == job_id) {
                     j.status = JobStatus::Pending;
                     j.last_error = None;
@@ -1010,6 +1050,8 @@ impl App {
             }
             Message::RemoveJob(job_id) => {
                 if self.running_job_id.as_deref() != Some(&job_id) {
+                    tracing::info!(job_id = %job_id, "Removing job from queue");
+                    self.upload_speed.remove(&job_id);
                     if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
                         let _ = std::fs::remove_dir_all(&job.work_dir);
                     }
@@ -1096,7 +1138,8 @@ impl App {
                             job_id,
                             uploaded_files,
                             total_files,
-                            ..
+                            uploaded_bytes,
+                            total_bytes,
                         } => {
                             let is_yt = self
                                 .queue
@@ -1105,21 +1148,79 @@ impl App {
                                 .find(|j| j.id == job_id)
                                 .is_some_and(|j| j.youtube_source.is_some());
                             let step = if is_yt { "[3/3]" } else { "[2/2]" };
-                            let ratio = if total_files > 0 {
+                            let ratio = if total_bytes > 0 {
+                                (uploaded_bytes as f64 / total_bytes as f64) as f32
+                            } else if total_files > 0 {
                                 uploaded_files as f32 / total_files as f32
                             } else {
                                 1.0
                             };
                             let pct = (ratio * 100.0).clamp(0.0, 100.0);
+
+                            // Smooth live throughput (EMA updated at most every 400 ms)
+                            let now = Instant::now();
+                            let speed_bps = match self.upload_speed.get_mut(&job_id) {
+                                Some((last_t, last_b, ema)) => {
+                                    let dt = now.duration_since(*last_t).as_secs_f64();
+                                    if dt >= 0.4 && uploaded_bytes >= *last_b {
+                                        let inst = (uploaded_bytes - *last_b) as f64 / dt;
+                                        *ema = if *ema <= 0.0 {
+                                            inst
+                                        } else {
+                                            *ema * 0.65 + inst * 0.35
+                                        };
+                                        *last_t = now;
+                                        *last_b = uploaded_bytes;
+                                    }
+                                    *ema
+                                }
+                                None => {
+                                    self.upload_speed
+                                        .insert(job_id.clone(), (now, uploaded_bytes, 0.0));
+                                    0.0
+                                }
+                            };
+
+                            let lang = self.config.language;
+                            let detail = if total_bytes > 0 {
+                                let up_str = format_bytes_human(uploaded_bytes, lang);
+                                let tot_str = format_bytes_human(total_bytes, lang);
+                                let sp_str = if speed_bps >= 1024.0 {
+                                    format!(" · {}", format_speed_human(speed_bps, lang))
+                                } else {
+                                    String::new()
+                                };
+                                match lang {
+                                    Language::Fr => {
+                                        format!(
+                                            "{step} Upload {up_str} / {tot_str} ({pct:.0} %){sp_str}"
+                                        )
+                                    }
+                                    Language::En => {
+                                        format!(
+                                            "{step} Upload {up_str} / {tot_str} ({pct:.0}%){sp_str}"
+                                        )
+                                    }
+                                }
+                            } else {
+                                format!("{step} Upload {uploaded_files}/{total_files} ({pct:.0}%)")
+                            };
+
                             self.progress.insert(
                                 job_id,
                                 JobProgressUi {
                                     percent: pct,
-                                    detail: format!(
-                                        "{step} Upload {uploaded_files}/{total_files} ({pct:.0}%)"
-                                    ),
+                                    detail,
                                 },
                             );
+                        }
+                        PublishEvent::JobCheckpointed(snapshot) => {
+                            if let Some(slot) =
+                                self.queue.jobs.iter_mut().find(|j| j.id == snapshot.id)
+                            {
+                                *slot = *snapshot;
+                                let _ = self.queue.save();
+                            }
                         }
                         PublishEvent::Completed { job_id, .. } => {
                             self.progress.insert(
@@ -1143,6 +1244,7 @@ impl App {
                     Task::none()
                 }
                 WorkerEvent::JobFinished(updated_job) => {
+                    self.upload_speed.remove(&updated_job.id);
                     if let Some(slot) = self.queue.jobs.iter_mut().find(|j| j.id == updated_job.id)
                     {
                         *slot = *updated_job;
@@ -5850,4 +5952,80 @@ fn wrap_with_frameless_resize<'a>(content: Element<'a, Message>) -> Element<'a, 
             ..Default::default()
         })
         .into()
+}
+
+fn format_bytes_human(bytes: u64, lang: Language) -> String {
+    let units = match lang {
+        Language::Fr => ["o", "Ko", "Mo", "Go", "To"],
+        Language::En => ["B", "KB", "MB", "GB", "TB"],
+    };
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= 1024.0 && idx < units.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    let formatted = if idx <= 1 || val >= 100.0 {
+        format!("{val:.0}")
+    } else {
+        format!("{val:.1}")
+    };
+    let formatted = if lang == Language::Fr {
+        formatted.replace('.', ",")
+    } else {
+        formatted
+    };
+    format!("{formatted} {}", units[idx])
+}
+
+fn format_speed_human(bytes_per_sec: f64, lang: Language) -> String {
+    format!(
+        "{}/s",
+        format_bytes_human(bytes_per_sec.max(0.0) as u64, lang)
+    )
+}
+
+fn cleanup_orphan_job_dirs(queue: &PublishQueue) {
+    let Ok(jobs_root) = AppConfig::data_dir().map(|d| d.join("jobs")) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&jobs_root) else {
+        return;
+    };
+    let active_ids: HashSet<&str> = queue.jobs.iter().map(|j| j.id.as_str()).collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !active_ids.contains(name)
+        {
+            tracing::info!(orphan_job = %name, "Cleaning up orphan job working directory");
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_bytes_human_bilingually() {
+        assert_eq!(format_bytes_human(512, Language::Fr), "512 o");
+        assert_eq!(format_bytes_human(512, Language::En), "512 B");
+        assert_eq!(
+            format_bytes_human(18 * 1024 * 1024 * 1024 + 430 * 1024 * 1024, Language::Fr),
+            "18,4 Go"
+        );
+        assert_eq!(
+            format_bytes_human(18 * 1024 * 1024 * 1024 + 430 * 1024 * 1024, Language::En),
+            "18.4 GB"
+        );
+        assert_eq!(
+            format_speed_human(10.5 * 1024.0 * 1024.0, Language::Fr),
+            "10,5 Mo/s"
+        );
+    }
 }

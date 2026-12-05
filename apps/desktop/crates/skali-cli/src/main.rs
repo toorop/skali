@@ -474,6 +474,9 @@ async fn main() -> Result<()> {
                         preset.into(),
                         allow_download,
                     )?;
+                    let job_idx = queue.jobs.len();
+                    queue.jobs.push(job.clone());
+                    let _ = queue.save();
 
                     let res = run_publish_job(
                         &mut job,
@@ -482,18 +485,25 @@ async fn main() -> Result<()> {
                         &inst,
                         hw_pref,
                         cfg.upload_concurrency,
-                        print_event,
+                        |ev| {
+                            if let PublishEvent::JobCheckpointed(snapshot) = ev {
+                                queue.jobs[job_idx] = *snapshot;
+                                let _ = queue.save();
+                            } else {
+                                print_event(ev);
+                            }
+                        },
                     )
                     .await;
 
                     if let Err(err) = res {
                         job.status = JobStatus::Failed;
                         job.last_error = Some(err.to_string());
-                        queue.jobs.push(job);
+                        queue.jobs[job_idx] = job;
                         queue.save()?;
                         return Err(err);
                     }
-                    queue.jobs.push(job);
+                    queue.jobs[job_idx] = job;
                     queue.save()?;
                 }
             }
@@ -574,6 +584,10 @@ async fn main() -> Result<()> {
                     preset.into(),
                     item.metadata,
                 )?;
+                let job_idx = queue.jobs.len();
+                queue.jobs.push(job.clone());
+                let _ = queue.save();
+
                 let res = run_publish_job(
                     &mut job,
                     &bins,
@@ -581,18 +595,25 @@ async fn main() -> Result<()> {
                     &inst,
                     hw_pref,
                     cfg.upload_concurrency,
-                    print_event,
+                    |ev| {
+                        if let PublishEvent::JobCheckpointed(snapshot) = ev {
+                            queue.jobs[job_idx] = *snapshot;
+                            let _ = queue.save();
+                        } else {
+                            print_event(ev);
+                        }
+                    },
                 )
                 .await;
 
                 if let Err(err) = res {
                     job.status = JobStatus::Failed;
                     job.last_error = Some(err.to_string());
-                    queue.jobs.push(job);
+                    queue.jobs[job_idx] = job;
                     queue.save()?;
                     return Err(err);
                 }
-                queue.jobs.push(job);
+                queue.jobs[job_idx] = job;
                 queue.save()?;
             }
         }
@@ -603,26 +624,36 @@ async fn main() -> Result<()> {
             let mut queue = PublishQueue::load()?;
             let mut resumed = 0;
 
-            for job in &mut queue.jobs {
-                if job.status == JobStatus::Completed {
+            for idx in 0..queue.jobs.len() {
+                if queue.jobs[idx].status == JobStatus::Completed {
                     continue;
                 }
-                let inst = resolve_instance(&cfg, Some(&job.instance_name))?.clone();
+                let inst = resolve_instance(&cfg, Some(&queue.jobs[idx].instance_name))?.clone();
                 resumed += 1;
+                let mut job = queue.jobs[idx].clone();
                 let res = run_publish_job(
-                    job,
+                    &mut job,
                     &bins,
                     ytdlp.as_ref(),
                     &inst,
                     cfg.hw_accel,
                     cfg.upload_concurrency,
-                    print_event,
+                    |ev| {
+                        if let PublishEvent::JobCheckpointed(snapshot) = ev {
+                            queue.jobs[idx] = *snapshot;
+                            let _ = queue.save();
+                        } else {
+                            print_event(ev);
+                        }
+                    },
                 )
                 .await;
                 if let Err(err) = res {
                     job.status = JobStatus::Failed;
                     job.last_error = Some(err.to_string());
                 }
+                queue.jobs[idx] = job;
+                let _ = queue.save();
             }
             queue.save()?;
             if resumed == 0 {
@@ -907,10 +938,22 @@ fn print_event(ev: PublishEvent) {
         PublishEvent::UploadProgress {
             uploaded_files,
             total_files,
+            uploaded_bytes,
+            total_bytes,
             ..
         } => {
-            eprint!("\rUploading: {uploaded_files}/{total_files} files   ");
+            if total_bytes > 0 {
+                let pct = (uploaded_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0);
+                eprint!(
+                    "\rUploading: {:.1} / {:.1} MB ({pct:.0}%, {uploaded_files}/{total_files} files)   ",
+                    uploaded_bytes as f64 / (1024.0 * 1024.0),
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                eprint!("\rUploading: {uploaded_files}/{total_files} files   ");
+            }
         }
+        PublishEvent::JobCheckpointed(_) => {}
         PublishEvent::Completed {
             video_id,
             admin_edit_url,

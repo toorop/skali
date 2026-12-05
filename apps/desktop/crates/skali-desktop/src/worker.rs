@@ -30,7 +30,7 @@ pub fn run_job_stream(
     concurrency: usize,
 ) -> impl Stream<Item = WorkerEvent> {
     stream::channel(
-        64,
+        256,
         move |mut sender: mpsc::Sender<WorkerEvent>| async move {
             let job_id = job.id.clone();
             let res = run_publish_job(
@@ -47,6 +47,7 @@ pub fn run_job_stream(
             .await;
 
             if let Err(err) = res {
+                tracing::error!(job_id = %job_id, error = %err, "Publish job failed");
                 job.status = skali_core::upload::JobStatus::Failed;
                 job.last_error = Some(err.to_string());
                 let _ = sender
