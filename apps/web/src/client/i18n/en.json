@@ -88,7 +88,15 @@
     "collectionTitle": "Shared collection",
     "createLink": "Create secret link",
     "linkLabel": "Label (e.g. Family, Friends…)",
-    "expiresDays": "Expires in (days, empty = never)"
+    "expiresDays": "Expires in (days, empty = never)",
+    "nativeShare": "Share via…",
+    "linkInputLabel": "Share link",
+    "startAt": "Start at",
+    "startAtInputLabel": "Start timestamp (mm:ss)",
+    "restrictedNotice": "Only authorized people will be able to watch it.",
+    "restrictedCollectionNotice": "Only authorized people will be able to view this collection.",
+    "email": "Email",
+    "shareOn": "Share on {network}"
   },
   "admin": {
     "title": "Administration",

@@ -46,6 +46,7 @@ interface HlsPlayerProps {
   muted?: boolean;
   embed?: boolean;
   seekRequestSec?: number | null;
+  onTimeChange?: (seconds: number) => void;
   onProgressSave?: (positionSec: number, completed: boolean) => void;
   onViewThresholdReached?: () => void;
 }
@@ -68,6 +69,7 @@ export function HlsPlayer({
   muted: initialMuted = false,
   embed = false,
   seekRequestSec = null,
+  onTimeChange,
   onProgressSave,
   onViewThresholdReached,
 }: HlsPlayerProps) {
@@ -97,6 +99,10 @@ export function HlsPlayer({
   useEffect(() => {
     setDuration(durationSec > 0 ? durationSec : 0);
   }, [durationSec, videoId]);
+
+  useEffect(() => {
+    onTimeChange?.(currentTime);
+  }, [currentTime, onTimeChange]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1);

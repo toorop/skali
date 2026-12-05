@@ -1,10 +1,9 @@
-import { Code2, Download, Eye, Folder, Lock, Pencil, Share2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Download, Eye, Folder, Lock, Pencil, Share2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { HlsPlayer } from '../components/player/HlsPlayer';
 import { CommentSection } from '../components/video/CommentSection';
-import { EmbedDialog } from '../components/video/EmbedDialog';
-import { ShareDialog } from '../components/video/ShareDialog';
+import { SharePanel } from '../components/video/SharePanel';
 import { useI18n } from '../i18n';
 import { ApiError, apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -26,8 +25,13 @@ export function VideoPage() {
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [seekReq, setSeekReq] = useState<number | null>(null);
-  const [showEmbed, setShowEmbed] = useState(false);
   const [showShare, setShowShare] = useState(false);
+  const [shareInitialTime, setShareInitialTime] = useState(0);
+  const currentTimeRef = useRef(0);
+
+  const handleTimeChange = useCallback((sec: number) => {
+    currentTimeRef.current = sec;
+  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -151,6 +155,7 @@ export function VideoPage() {
         durationSec={video.durationSec}
         autoPlay
         seekRequestSec={seekReq}
+        onTimeChange={handleTimeChange}
         onProgressSave={handleProgressSave}
         onViewThresholdReached={handleViewThresholdReached}
       />
@@ -209,35 +214,30 @@ export function VideoPage() {
             </a>
           )}
 
-          {video.visibility === 'public' && video.allowEmbed && (
-            <button
-              type="button"
-              onClick={() => setShowEmbed(true)}
-              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              <span>{t('video.embed')}</span>
-            </button>
-          )}
-
-          {user?.role === 'admin' && (
-            <>
+          {!shareToken &&
+            (video.visibility === 'public' ||
+              (video.visibility === 'draft' ? user?.role === 'admin' : Boolean(user))) && (
               <button
                 type="button"
-                onClick={() => setShowShare(true)}
+                onClick={() => {
+                  setShareInitialTime(currentTimeRef.current);
+                  setShowShare(true);
+                }}
                 className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
               >
                 <Share2 className="h-3.5 w-3.5" />
                 <span>{t('video.share')}</span>
               </button>
-              <Link
-                to={`/admin?video=${encodeURIComponent(video.id)}`}
-                className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>{t('common.edit')}</span>
-              </Link>
-            </>
+            )}
+
+          {user?.role === 'admin' && (
+            <Link
+              to={`/admin?video=${encodeURIComponent(video.id)}`}
+              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>{t('common.edit')}</span>
+            </Link>
           )}
         </div>
       </div>
@@ -306,11 +306,17 @@ export function VideoPage() {
         allowComments={video.allowComments}
       />
 
-      {showEmbed && (
-        <EmbedDialog videoId={video.id} title={video.title} onClose={() => setShowEmbed(false)} />
-      )}
       {showShare && (
-        <ShareDialog targetType="video" targetId={video.id} onClose={() => setShowShare(false)} />
+        <SharePanel
+          targetType="video"
+          targetId={video.id}
+          title={video.title}
+          visibility={video.visibility}
+          allowEmbed={video.allowEmbed}
+          initialTimeSec={shareInitialTime}
+          isAdmin={user?.role === 'admin'}
+          onClose={() => setShowShare(false)}
+        />
       )}
     </main>
   );
