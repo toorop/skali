@@ -1,9 +1,11 @@
-import { Film, Folder, Search, X } from 'lucide-react';
+import { Film, Folder, Search, Share2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { SharePanel } from '../components/video/SharePanel';
 import { VideoCard } from '../components/video/VideoCard';
 import { useI18n } from '../i18n';
 import { apiRequest } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import type { CollectionItem, VideoSummary } from '../lib/types';
 
 function normalizeForFilter(input: string): string {
@@ -136,10 +138,12 @@ export function CollectionsPage() {
 export function CollectionDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const { t } = useI18n();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [collection, setCollection] = useState<CollectionItem | null>(null);
   const [videos, setVideos] = useState<VideoSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showShare, setShowShare] = useState(false);
   const q = (searchParams.get('q') || '').trim();
 
   useEffect(() => {
@@ -229,6 +233,16 @@ export function CollectionDetailPage() {
               <X className="h-3 w-3" />
             </button>
           )}
+          {(collection.visibility === 'public' || Boolean(user)) && (
+            <button
+              type="button"
+              onClick={() => setShowShare(true)}
+              className="flex items-center gap-1.5 rounded-md border bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>{t('video.share')}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -240,6 +254,18 @@ export function CollectionDetailPage() {
             <VideoCard key={v.id} video={v} />
           ))}
         </div>
+      )}
+
+      {showShare && (
+        <SharePanel
+          targetType="collection"
+          targetId={collection.id}
+          slug={collection.slug}
+          title={collection.title}
+          visibility={collection.visibility}
+          isAdmin={user?.role === 'admin'}
+          onClose={() => setShowShare(false)}
+        />
       )}
     </main>
   );
