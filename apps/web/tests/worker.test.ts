@@ -716,7 +716,7 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
       (await SELF.fetch(`http://localhost/media/${legacyId}/${dlToken}/hls/master.m3u8`)).status,
     ).toBe(403);
 
-    // 2. Plan C standard MP4 uploaded via R2 multipart endpoints -> Range (206) support & 1 R2 op
+    // 2. Plan C standard MP4 uploaded via R2 multipart endpoints with allowDownload=true at init
     const mp4Init = await SELF.fetch('http://localhost/api/uploads/init', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dlApiKey}` },
@@ -726,10 +726,28 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
         width: 3840,
         height: 2160,
         fps: 25,
+        allowDownload: true,
       }),
     });
     expect(mp4Init.status).toBe(201);
     const mp4Id = ((await mp4Init.json()) as { data: { videoId: string } }).data.videoId;
+
+    // Verify allowDownload persisted at init (true for mp4Id, false by default for legacyId)
+    // and hasStandardDownload is exposed only to admins
+    const legacyAdminDetail = (await (
+      await SELF.fetch(`http://localhost/api/videos/${legacyId}`, {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    expect(legacyAdminDetail.data.video.hasStandardDownload).toBe(false);
+
+    const mp4InitDetail = (await (
+      await SELF.fetch(`http://localhost/api/videos/${mp4Id}`, {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    expect(mp4InitDetail.data.video.allowDownload).toBe(true);
+    expect(mp4InitDetail.data.video.hasStandardDownload).toBe(false);
 
     // Upload master.m3u8 via normal presign
     const mp4Presign = await SELF.fetch(`http://localhost/api/uploads/${mp4Id}/presign`, {
@@ -794,12 +812,27 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     });
     expect(mp4Complete.status).toBe(200);
 
-    // Make public & enable download
+    // Make public (allowDownload was already set to true at upload init)
     await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ visibility: 'public', allowDownload: true }),
+      body: JSON.stringify({ visibility: 'public' }),
     });
+
+    // Admin sees hasStandardDownload=true; anonymous visitor does not receive internal flag
+    const mp4AdminAfter = (await (
+      await SELF.fetch(`http://localhost/api/videos/${mp4Id}`, {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    expect(mp4AdminAfter.data.video.allowDownload).toBe(true);
+    expect(mp4AdminAfter.data.video.hasStandardDownload).toBe(true);
+
+    const mp4AnonAfter = (await (
+      await SELF.fetch(`http://localhost/api/videos/${mp4Id}`)
+    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    expect(mp4AnonAfter.data.video.allowDownload).toBe(true);
+    expect(mp4AnonAfter.data.video.hasStandardDownload).toBeUndefined();
 
     const mp4PlayRes = await SELF.fetch(`http://localhost/api/videos/${mp4Id}/playback`, {
       method: 'POST',

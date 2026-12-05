@@ -269,6 +269,7 @@ struct App {
     yt_error: Option<String>,
     yt_catalog: Option<YoutubeCatalog>,
     yt_selected_ids: HashSet<String>,
+    yt_allow_download: bool,
 
     // Instance manual form & mode
     inst_mode: Option<InstanceViewMode>,
@@ -343,6 +344,9 @@ enum Message {
     DismissPublishNotice,
     SelectActiveInstance(String),
     SelectDefaultPreset(PresetOption),
+    ToggleDefaultAllowDownload(bool),
+    ToggleJobAllowDownload(String, bool),
+    ToggleYoutubeAllowDownload(bool),
     StartQueue,
     CancelJob(String),
     RetryJob(String),
@@ -499,6 +503,7 @@ impl App {
         };
         let active_inst_for_health = config.active_instance_config().cloned();
 
+        let yt_allow_download = config.default_allow_download;
         let mut app = Self {
             tab: Tab::Publish,
             config,
@@ -543,6 +548,7 @@ impl App {
             yt_error: None,
             yt_catalog: None,
             yt_selected_ids: HashSet::new(),
+            yt_allow_download,
             inst_mode,
             inst_show_manual_connect: false,
             inst_name: String::new(),
@@ -713,7 +719,10 @@ impl App {
                 path,
                 inst_name.clone(),
                 self.config.default_preset,
-                ImportMetadata::default(),
+                ImportMetadata {
+                    allow_download: self.config.default_allow_download,
+                    ..Default::default()
+                },
             ) {
                 self.queue.jobs.push(job);
                 added += 1;
@@ -954,6 +963,25 @@ impl App {
             Message::SelectDefaultPreset(opt) => {
                 self.config.default_preset = opt.0;
                 let _ = self.config.save();
+                Task::none()
+            }
+            Message::ToggleDefaultAllowDownload(enabled) => {
+                self.config.default_allow_download = enabled;
+                self.yt_allow_download = enabled;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::ToggleJobAllowDownload(job_id, enabled) => {
+                if self.running_job_id.as_deref() != Some(&job_id)
+                    && let Some(job) = self.queue.jobs.iter_mut().find(|j| j.id == job_id)
+                {
+                    job.metadata.allow_download = enabled;
+                    let _ = self.queue.save();
+                }
+                Task::none()
+            }
+            Message::ToggleYoutubeAllowDownload(enabled) => {
+                self.yt_allow_download = enabled;
                 Task::none()
             }
             Message::StartQueue => self.launch_next_pending_job(),
@@ -2530,6 +2558,7 @@ impl App {
                         },
                         inst_name.clone(),
                         self.config.default_preset,
+                        self.yt_allow_download,
                     ) {
                         self.queue.jobs.push(job);
                         added += 1;
@@ -3251,20 +3280,56 @@ impl App {
                     ..Default::default()
                 });
 
+            let is_running = self.running_job_id.as_deref() == Some(&job.id);
+            let can_toggle_download = !is_running
+                && matches!(job.status, JobStatus::Pending | JobStatus::Failed)
+                && !job.work_dir.join("hls").join("master.m3u8").exists();
+
+            let mut meta_row = row![
+                text(&job.instance_name)
+                    .size(12)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                status_pill,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if can_toggle_download {
+                let job_id_dl = job.id.clone();
+                meta_row = meta_row.push(
+                    checkbox(job.metadata.allow_download)
+                        .label(s.allow_download_job)
+                        .on_toggle(move |v| Message::ToggleJobAllowDownload(job_id_dl.clone(), v))
+                        .size(14)
+                        .text_size(12),
+                );
+            } else if job.metadata.allow_download {
+                meta_row = meta_row.push(
+                    container(
+                        text(s.allow_download_badge)
+                            .size(11)
+                            .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                    )
+                    .padding([2, 7])
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x2A, 0x1F, 0x0B))),
+                        border: Border {
+                            color: Color::from_rgb8(0x6B, 0x4E, 0x16),
+                            width: 1.0,
+                            radius: 99.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+
             let mut card_col = column![
                 row![
                     column![
                         text(file_name)
                             .size(15)
                             .color(Color::from_rgb8(0xEC, 0xEE, 0xF2)),
-                        row![
-                            text(&job.instance_name)
-                                .size(12)
-                                .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
-                            status_pill,
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                        meta_row,
                     ]
                     .spacing(5),
                     Space::new().width(Length::Fill),
@@ -3466,6 +3531,11 @@ impl App {
                     .size(14)
                     .color(Color::from_rgb8(0xD4, 0xD8, 0xE2)),
                 Space::new().width(Length::Fill),
+                checkbox(self.yt_allow_download)
+                    .label(s.allow_download_job)
+                    .on_toggle(Message::ToggleYoutubeAllowDownload)
+                    .size(15)
+                    .text_size(12),
                 button(text(s.yt_select_all).size(12))
                     .on_press(Message::SelectAllYoutube)
                     .padding([5, 10])
@@ -5040,6 +5110,26 @@ impl App {
             .width(Length::Fill)
             .style(surface_box);
 
+        let download_card = container(
+            column![
+                text(s.download_section)
+                    .size(16)
+                    .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                checkbox(self.config.default_allow_download)
+                    .label(s.download_default_label)
+                    .on_toggle(Message::ToggleDefaultAllowDownload)
+                    .size(16)
+                    .text_size(14),
+                text(s.download_default_hint)
+                    .size(12)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+            ]
+            .spacing(8),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(surface_box);
+
         let is_auto = self.config.hw_accel == HwAccelPreference::Auto;
         let hw_card = container(
             column![
@@ -5164,6 +5254,7 @@ impl App {
 
         scrollable(
             column![
+                download_card,
                 ffmpeg_card,
                 ytdlp_card,
                 hw_card,

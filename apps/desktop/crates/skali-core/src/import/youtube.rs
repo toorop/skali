@@ -985,6 +985,7 @@ pub fn parse_ytdlp_info_json(raw: &str) -> Result<ImportMetadata> {
         tags,
         chapters,
         collection_ids: Vec::new(),
+        allow_download: false,
     })
 }
 

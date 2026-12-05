@@ -29,7 +29,7 @@ pub struct EncodeOutput {
 
 /// Runs the full local encoding pipeline:
 /// 1. Multi-rendition HLS fMP4 (CMAF) transcoding (auto-falling back to CPU if HW fails)
-/// 2. Lossless faststart MP4 remux (`download/video.mp4`) of the highest rendition (zero re-encoding)
+/// 2. Optional lossless faststart MP4 remux (`download/video.mp4`) of the highest rendition (only when `generate_download_mp4` is true)
 /// 3. 5 automatic WebP thumbnails
 /// 4. Timeline hover preview sprite sheet (WebP + WebVTT)
 pub async fn encode_video_package<F>(
@@ -38,6 +38,7 @@ pub async fn encode_video_package<F>(
     output_dir: &Path,
     probe: &MediaProbe,
     plan: &EncodePlan,
+    generate_download_mp4: bool,
     mut on_progress: F,
 ) -> Result<EncodeOutput>
 where
@@ -49,7 +50,9 @@ where
     let sprite_dir = output_dir.join("sprite");
 
     fs::create_dir_all(&hls_dir)?;
-    fs::create_dir_all(&download_dir)?;
+    if generate_download_mp4 {
+        fs::create_dir_all(&download_dir)?;
+    }
     fs::create_dir_all(&thumbs_dir)?;
     fs::create_dir_all(&sprite_dir)?;
 
@@ -84,32 +87,36 @@ where
         }
     }
 
-    on_progress(EncodeProgress {
-        percent: 88.0,
-        speed: None,
-        stage: "Preparing MP4 download".to_string(),
-    });
-    let best_idx = plan
-        .renditions
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, r)| (u64::from(r.width) * u64::from(r.height), r.maxrate_kbps))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
-    let download_mp4_path = fs::canonicalize(&download_dir)
-        .unwrap_or_else(|_| download_dir.clone())
-        .join("video.mp4");
-    let remux_res = remux_hls_variant_to_mp4(
-        bins,
-        &hls_dir.join(format!("v{best_idx}")),
-        &download_mp4_path,
-    )
-    .await;
-    let has_download = remux_res.is_ok();
-    if let Err(err) = remux_res {
-        tracing::warn!("MP4 download remux skipped due to error: {err}");
-        let _ = fs::remove_file(&download_mp4_path);
-    }
+    let has_download = if generate_download_mp4 {
+        on_progress(EncodeProgress {
+            percent: 88.0,
+            speed: None,
+            stage: "Preparing MP4 download".to_string(),
+        });
+        let best_idx = plan
+            .renditions
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, r)| (u64::from(r.width) * u64::from(r.height), r.maxrate_kbps))
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        let download_mp4_path = fs::canonicalize(&download_dir)
+            .unwrap_or_else(|_| download_dir.clone())
+            .join("video.mp4");
+        let remux_res = remux_hls_variant_to_mp4(
+            bins,
+            &hls_dir.join(format!("v{best_idx}")),
+            &download_mp4_path,
+        )
+        .await;
+        if let Err(err) = &remux_res {
+            tracing::warn!("MP4 download remux skipped due to error: {err}");
+            let _ = fs::remove_file(&download_mp4_path);
+        }
+        remux_res.is_ok()
+    } else {
+        false
+    };
 
     on_progress(EncodeProgress {
         percent: 92.0,
@@ -365,7 +372,7 @@ where
         } else if let Some(val) = line.strip_prefix("out_time_us=")
             && let Ok(us) = val.trim().parse::<f64>()
         {
-            let pct = ((us / total_us) * 90.0).clamp(0.0, 90.0) as f32;
+            let pct = ((us / total_us) * 88.0).clamp(0.0, 88.0) as f32;
             on_progress(EncodeProgress {
                 percent: pct,
                 speed: last_speed.clone(),

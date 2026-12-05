@@ -307,6 +307,7 @@ videoRoutes.get('/:id', async (c) => {
       video: {
         ...summary,
         selectedThumbnailKey: user?.role === 'admin' ? video.selectedThumbnailKey : undefined,
+        hasStandardDownload: user?.role === 'admin' ? Boolean(video.downloadKey) : undefined,
         autoThumbnails,
         chapters: chapters.map((ch) => ({
           id: ch.id,
