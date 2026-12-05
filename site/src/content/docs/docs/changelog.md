@@ -3,6 +3,37 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## v0.9.6 Public Beta (December 2026)
+
+- **Opt-in MP4 download generation at upload**:
+  - Added an **Allow download (MP4)** checkbox per queued video and in the YouTube import bar, plus a global **Allow download by default** toggle in **Settings** (disabled by default to save ~1/3 of R2 storage on stream-only videos) and `--allow-download` in the CLI (`skali publish`, `skali import youtube`, `skali encode`).
+  - When unchecked, Skali skips lossless MP4 remuxing and never uploads `download/video.mp4`. When checked, `allowDownload: true` is sent directly to `POST /api/uploads/init`.
+  - **Admin download clarity**: on `/v/:id`, when public downloads are disabled, the admin/owner Download button now displays a lock icon and **Download (only visible to you)**. In `/admin`, enabling download on a video without a standard MP4 shows a clear warning about the fragmented MP4 fallback limits.
+- **Universal privacy-friendly Share panel (videos &amp; collections)**:
+  - Unified **Share** button for all visitors on public videos and collections (zero cookies, zero third-party SDKs, zero tracking parameters).
+  - Includes copyable link, editable **Start at** timestamp pre-filled from current playback time, 8 pure-link network buttons with inlined CC0 Simple Icons (Email, WhatsApp, Telegram, X, Facebook, LinkedIn, Bluesky, Reddit), native mobile `navigator.share`, collapsible `<iframe>` embed code, and collapsible **Create secret link** for admins. Hidden for secret-link (`?share=`) visitors.
+- **Upload stability &amp; live byte progress**:
+  - Upload progress bar and status pill now track **bytes uploaded and smoothed live speed** (`18.4 / 23.4 GB (79%) · 10.2 MB/s`) in both desktop and CLI, updating continuously after every file and every 8 MiB multipart part.
+  - Crash-safe queue persistence: `queue.json` is checkpointed after YouTube download, encoding, `init_upload`, every small-file batch, and every multipart file.
+  - Bounded parallel multipart uploads (up to 3 concurrent 8 MiB parts, keeping the 20 MiB threshold for Cloudflare Workers Free Plan compatibility).
+  - Structured `INFO` logs at every pipeline milestone and `WARN` logs on every HTTP/network retry, plus double-click file picker lock, active queue deduplication, and orphan `jobs/` cleanup at startup.
+
+## v0.9.5 Public Beta (December 2026)
+
+- **On-demand HLS loading &amp; direct embeds**:
+  - `HlsPlayer` now defers HLS segment loading (`autoStartLoad: autoPlay` + `preload="none"`) when `autoPlay` is false, fetching zero media segments until Play, seek, or chapter selection while immediately showing video duration.
+  - Showcase demo switched to a direct lazy `<iframe>` embed (single click to play with sound).
+
+## v0.9.4 Public Beta (December 2026)
+
+- **In-app auto-updater**: download the right platform release directly inside Skali with live progress, SHA-256 verification against `SHA256SUMS.txt`, and native OS installer launch (NSIS on Windows, DMG on macOS, AppImage/Downloads on Linux).
+- **Centralized video format filtering**: unsupported formats (such as `.braw`) are filtered cleanly with an explicit warning banner in the Publish tab.
+- **Intel macOS VideoToolbox fix**: switched `h264_videotoolbox` on `x86_64` macOS from `-q:v` to target bitrate (`-b:v`).
+
+## v0.9.3 Public Beta (December 2026)
+
+- **macOS FFmpeg downloads &amp; tool gating**: migrated macOS managed FFmpeg downloads to `martin-riedl.de` (`arm64` + `x86_64`), and gated video publishing on FFmpeg and YouTube imports on `yt-dlp` + FFmpeg.
+
 ## v0.9.2 Public Beta (December 2026)
 
 - **Windows polish &amp; instant startup (desktop app)**:

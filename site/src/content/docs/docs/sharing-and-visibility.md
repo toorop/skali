@@ -38,15 +38,33 @@ Need to share a private video or an entire collection with someone who should no
 - **Tags & shooting date**: tag freely and filter by tags, collections, or original shooting date (`recorded_at`).
 - **Full-text search**: powered natively by **SQLite FTS5** on Cloudflare D1.
 
+## Privacy-first Share panel (videos &amp; collections)
+
+Every public video and public collection includes a **Share** button for all visitors — with **zero cookies, zero third-party SDKs, and zero tracking parameters** (no `?si=` equivalent):
+
+- **Direct link + "Start at"**: copy the canonical URL (`/v/<id>` or `/c/<slug>`) with an optional timestamp (`?t=<seconds>`), pre-filled from your current playback position.
+- **8 social &amp; messaging links**: Email, WhatsApp, Telegram, X, Facebook, LinkedIn, Bluesky, and Reddit — implemented as plain links with inlined CC0 SVG icons (zero external scripts).
+- **Native mobile share**: on supporting mobile browsers, a **Share via…** button opens the OS share sheet directly.
+- **Restricted &amp; private items**: authorized signed-in viewers can copy the link (with a reminder that only authorized people can view it), with social links and embeds hidden. Visitors arriving via a secret link (`?share=`) do not see a Share button so private links are not accidentally shared publicly.
+- **Admin shortcuts**: admins also get a collapsible **Create secret link** section inside the same panel.
+
+## Optional MP4 downloads
+
+Skali supports free, zero-cookie video downloads (compatible with QuickTime, Windows Media Player, DaVinci Resolve, and Premiere Pro):
+
+- **Opt-in at upload**: check **Allow download (MP4)** on a video in the Skali app (or enable the default in **Settings**, or pass `--allow-download` in the CLI). Skali losslessly remuxes the highest rendition (`-c copy -movflags +faststart`) and enables downloading automatically on the server.
+- **Admin-only visibility indicator**: when public download is disabled on a video, admins and owners still see the button clearly labeled **Download (only visible to you)** with a lock icon.
+- **Enabling after upload**: if you enable **Allow download** later in `/admin` on a video that was uploaded without a standard MP4, Skali warns you and falls back to streaming the highest fragmented HLS rendition (limited to ~4 min 30 on the Workers Free plan and less compatible with NLEs; re-upload with the checkbox checked for a full standard MP4).
+
 ## Clean `<iframe>` embeds
 
-Every **Public** video provides a clean embed URL (`/embed/<id>`) with zero ads, zero third-party cookies, and no external recommendations when playback ends:
+Every **Public** video with embeds enabled provides a clean embed code inside the **Share** panel (`/embed/<id>`, reusing the same optional `?t=` timestamp) with zero ads, zero third-party cookies, on-demand HLS loading (zero media bytes fetched before Play), and no external recommendations when playback ends:
 
 ```html
 <iframe
   src="https://your-domain.com/embed/VIDEO_ID"
   style="width:100%;aspect-ratio:16/9;border:0;"
-  allow="fullscreen; autoplay; picture-in-picture"
+  allow="fullscreen; picture-in-picture"
   allowfullscreen
 ></iframe>
 ```
