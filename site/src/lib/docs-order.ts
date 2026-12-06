@@ -10,6 +10,7 @@ const ORDER = [
 	'docs/updates-and-rollback',
 	'docs/manual-deploy',
 	'docs/privacy',
+	'docs/cloudflare-terms',
 	'docs/faq',
 	'docs/changelog',
 ];

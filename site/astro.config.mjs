@@ -100,6 +100,7 @@ export default defineConfig({
 					label: 'Help & trust',
 					items: [
 						'docs/privacy',
+						'docs/cloudflare-terms',
 						'docs/faq',
 						'docs/changelog',
 						{ label: 'About Skali', link: '/about/' },

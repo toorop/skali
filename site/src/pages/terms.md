@@ -2,7 +2,7 @@
 layout: ../layouts/Article.astro
 title: Terms of use
 description: "Terms for using the Skali software and website: MIT licence, your own Cloudflare account, your responsibility, no warranty."
-updated: 2026-12-03
+updated: 2026-12-06
 kind: legal
 ---
 
@@ -16,7 +16,7 @@ Skali is an independent project and is not affiliated with Cloudflare, Vimeo, Yo
 
 ## Your Cloudflare account &amp; costs
 
-Skali does not operate a hosted video service for you. When you deploy an instance, it runs entirely on **your own Cloudflare account** (Workers, D1, R2, and optionally Email Routing / Email Service). Cloudflare's terms of service, acceptable use policies, and pricing apply directly between you and Cloudflare. Any Cloudflare charges you incur are solely your responsibility.
+Skali does not operate a hosted video service for you. When you deploy an instance, it runs entirely on **your own Cloudflare account** (Workers, D1, R2, and optionally Email Routing / Email Service). Cloudflare's terms of service, acceptable use policies, and pricing apply directly between you and Cloudflare. Any Cloudflare charges you incur are solely your responsibility. For primary sources on serving video from R2 and Workers under Cloudflare's terms, see [Cloudflare R2 &amp; Terms of Service](/docs/cloudflare-terms/).
 
 ## Your content &amp; legal compliance
 

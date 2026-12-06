@@ -5,6 +5,9 @@ description: Answers to common questions about Cloudflare costs, languages, code
 
 ## Costs & Cloudflare
 
+### Is serving video from R2 allowed by Cloudflare's terms?
+Yes. On Free, Pro, and Business plans, Cloudflare's [Service-Specific Terms](https://www.cloudflare.com/service-specific-terms-application-services/) require serving video through one of Cloudflare's paid services, explicitly listing *"the Developer Platform, Images, and Stream"*. R2 and Workers are part of the Developer Platform, and Cloudflare's [May 2023 terms update](https://blog.cloudflare.com/updated-tos/) confirms that video hosted in R2 can be served through the CDN. Automated abuse detection can still occasionally flag high-volume domains by mistake, which is resolved via a support ticket. See [Cloudflare R2 & Terms of Service](/docs/cloudflare-terms/) for all primary sources and details.
+
 ### Is Skali really free?
 Yes. Skali is released under the **MIT licence**: free to use, modify, and self-host for personal, family, community, or commercial projects. Your only infrastructure cost is whatever you consume on your own Cloudflare account.
 

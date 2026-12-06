@@ -3,7 +3,7 @@ layout: ../layouts/Article.astro
 title: Skali vs Vimeo, YouTube & Cloudflare Stream
 metaTitle: "Vimeo & Cloudflare Stream Alternative: Real Costs | Skali"
 description: Real storage and bandwidth costs, privacy, 4K HLS quality, and honest trade-offs between Skali on Cloudflare R2 and hosted video platforms.
-updated: 2026-12-03
+updated: 2026-12-06
 kind: article
 ---
 
@@ -44,6 +44,10 @@ Traditional self-hosted video fails because of **egress bandwidth** (paying $0.0
 Skali flips both costs:
 1. **Your computer does the encoding once**, using your local GPU (NVENC, VideoToolbox, VA-API, Quick Sync, AMF) before uploading.
 2. **Cloudflare R2 charges $0 for egress**, and Skali streams HLS segments directly via stateless HMAC-SHA256 tokens with edge caching on public embeds, with zero database hits per segment.
+
+### Is serving video from R2 allowed?
+
+Yes. Cloudflare replaced its old Section 2.8 restriction in May 2023: the CDN terms explicitly allow serving video hosted on Cloudflare's paid services, including the **Developer Platform** (Workers and R2), not only Stream. Automated abuse filters can still occasionally flag high-volume domains by mistake, which is cleared via a support ticket. Read the full breakdown with links to Cloudflare's terms and documentation in [Cloudflare R2 &amp; Terms of Service](/docs/cloudflare-terms/).
 
 ## Privacy and viewing experience
 
