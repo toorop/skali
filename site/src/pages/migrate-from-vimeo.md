@@ -12,6 +12,8 @@ Vimeo changed its plans in October 2026. The free plan now gives 3 GB of storage
 
 This guide covers that part first, whatever host you pick next. The Vimeo facts below were checked against [Vimeo's help center](https://help.vimeo.com/) on 6 December 2026, with a link to each source. Vimeo changes its plans often, so check the linked pages before you act on a detail.
 
+**Have a Vimeo Core or Professional plan?** We have written a direct Vimeo importer for Skali and need someone with one of these plans to test it. [Here is how to help](#a-direct-vimeo-importer-for-skali-tester-wanted).
+
 ## What changed at Vimeo in 2026
 
 Vimeo was bought by Bending Spoons in November 2025, and [laid off most of its staff in January 2026](https://www.engadget.com/big-tech/vimeo-lays-off-most-of-its-staff-just-months-after-being-bought-by-private-equity-firm-184556023.html), according to Engadget. The new plans followed in October 2026 ([Vimeo: changes to plans in 2026](https://help.vimeo.com/hc/en-us/articles/52596250640785)):
@@ -71,12 +73,21 @@ Vimeo URLs will not redirect anywhere after you leave, so this list is your to-d
 **In bulk.** Vimeo says plainly: "there is no option to download multiple videos in bulk from your library" ([source](https://help.vimeo.com/hc/en-us/articles/29641523095057)). The options are:
 
 - **The Vimeo API**, with a personal access token you create in your Vimeo developer settings (scopes `public`, `private` and `video_files`). It requires a plan with API file access (see above). Download links returned by the API expire after 24 hours, so fetch them just before downloading.
-- **Third-party migration tools** that use the same API with your token. Vimeo warns that such apps "may violate Vimeo's Terms of Service" and may get broad access to your account. Create a token with only the scopes the tool needs, and delete it when you are done.
+- **Third-party migration tools** (see [below](#vimeo-migration-tools)) that use the same API with your token. Vimeo warns that such apps "may violate Vimeo's Terms of Service" and may get broad access to your account. Create a token with only the scopes the tool needs, and delete it when you are done.
 - **Vimeo Support**: for "larger download needs", Vimeo asks you to contact them to discuss options.
 
 **What about yt-dlp?** It can fetch some public videos, but it downloads the streamed version, never your original, and in our tests in December 2026 Vimeo's bot protection blocked it on most pages, even with the account owner's browser cookies. It is not a reliable way to archive your own library.
 
 **How to tell an original from a re-encode.** An original has the resolution, frame rate and codec you exported (ProRes, a high-bitrate H.264 or HEVC file, a `.mov`…) and is usually much larger. A re-encode is an H.264 MP4 at a standard resolution. Keep originals whenever you can: every new encode starts from them.
+
+## Vimeo migration tools
+
+Whatever the tool, moving a whole library at once goes through the same door: Vimeo's API, with a personal access token that has the Video Files scope. That is why these tools need a paid Vimeo plan, like a direct importer would. Several still name Vimeo's old plans ("Standard or above"), so if you are on Core or Professional, check with the tool before paying.
+
+- **[this2that](https://this2that.co/download-all-vimeo-videos)** downloads your whole library to your computer, Google Drive or Google Workspace, keeping your Vimeo folders. According to its FAQ, it needs Vimeo Core or above. One-time packs start at $39.99 (up to 500 GB), with a free trial of 10 videos or 3 GB, and a free export of your video list to a spreadsheet. Because the files land on your own drive, it works whatever host comes next, including Skali. Details checked on its page on 6 December 2026; we are not affiliated and earn nothing from this link.
+- **Imports offered by other video hosts** copy your videos from Vimeo straight into their own platform. They use the same API and need the same paid plan, and the files end up with that host rather than on your drive.
+- **Skali's own Vimeo importer** uses the same API and is written, but untested on a real paid account: [tester wanted](#a-direct-vimeo-importer-for-skali-tester-wanted).
+- **Tools based on yt-dlp**, including some self-hosted platforms' channel imports, do not use the API. They only fetch public videos, never the original file, and Vimeo's bot protection often blocks them.
 
 ## Step 3: Save everything that is not the video file
 
