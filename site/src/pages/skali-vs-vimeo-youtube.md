@@ -1,7 +1,7 @@
 ---
 layout: ../layouts/Article.astro
 title: Skali vs Vimeo, YouTube & Cloudflare Stream
-metaTitle: "Vimeo & Cloudflare Stream Alternative: Real Costs | Skali"
+metaTitle: "Skali vs Vimeo, YouTube & Cloudflare Stream: Real Costs"
 description: Real storage and bandwidth costs, privacy, 4K HLS quality, and honest trade-offs between Skali on Cloudflare R2 and hosted video platforms.
 updated: 2026-12-06
 kind: article
@@ -9,7 +9,7 @@ kind: article
 
 Skali lets you run your own video platform on your Cloudflare account instead of paying a monthly SaaS fee or trading your viewers' privacy for ads. Here is how it compares on real numbers, privacy, and honest trade-offs.
 
-If you are looking for a **Vimeo alternative** without a monthly subscription, or a cheaper option than **Cloudflare Stream** for a growing library, the main difference is simple: with Skali you pay Cloudflare R2 storage only, and viewer bandwidth stays free.
+Whether you compare Skali with a Vimeo subscription or with **Cloudflare Stream** for a growing library, the main difference is simple: with Skali you pay Cloudflare R2 storage only, and viewer bandwidth stays free. Leaving Vimeo specifically? See our [Vimeo alternative](/vimeo-alternative/) page and the [guide to export all your Vimeo videos](/migrate-from-vimeo/).
 
 ![Skali web player playing a 4K HLS video with timeline preview, AirPlay, Chromecast, Embed and Share controls](../assets/screenshots/web-player.png)
 
@@ -17,12 +17,12 @@ If you are looking for a **Vimeo alternative** without a monthly subscription, o
 
 | Criteria | Skali (on Cloudflare R2) | Vimeo | YouTube | Cloudflare Stream |
 | --- | --- | --- | --- | --- |
-| **Software cost** | Free, open source (MIT) | Subscription (~$20–$33+/mo) | Free (ad-funded) | Usage-based SaaS |
-| **Storage pricing** | 10 GB free, then **$0.015/GB/mo** | Plan quotas &amp; caps | Unlimited (re-compressed) | $5 per 1,000 min stored |
-| **Bandwidth / egress** | **$0 / TB** (zero R2 egress fees) | Bandwidth limits on plans | Free (with ads/tracking) | $1 per 1,000 min delivered |
+| **Software cost** | Free, open source (MIT) | Free (3 GB) to $120/mo; $400/mo for business accounts | Free (ad-funded) | Usage-based SaaS |
+| **Storage pricing** | 10 GB free, then **$0.015/GB/mo** | 3 GB to 10 TB by plan (embedded or private videos) | Unlimited (re-compressed) | $5 per 1,000 min stored |
+| **Bandwidth / egress** | **$0 / TB** (zero R2 egress fees) | 1–2 TB/mo by plan | Free (with ads/tracking) | $1 per 1,000 min delivered |
 | **Ads &amp; cookie banners** | **None** (0 tracking cookies) | Third-party cookies | Ads, tracking, recommendations | Depends on your site |
 | **Private &amp; family sharing** | 4 modes + revocable secret links | Password / domain rules | Google account or one shared unlisted link | Custom auth required |
-| **4K adaptive HLS** | Yes (encoded locally on your GPU) | Higher tiers | Aggressive re-compression | Up to 1080p/4K billed by minute |
+| **4K adaptive HLS** | Yes (encoded locally on your GPU) | Yes, all plans | Aggressive re-compression | Up to 1080p/4K billed by minute |
 | **Ownership** | 100% on your domain &amp; Cloudflare | Hosted on Vimeo | Hosted on YouTube | Hosted on Cloudflare Stream |
 
 ## Real monthly cost scenarios
@@ -31,11 +31,11 @@ Assume a typical 1080p adaptive HLS ladder (1080p + 720p + 480p + thumbnails) av
 
 | Library size | Monthly viewing | Skali on Cloudflare R2 | Cloudflare Stream | Vimeo |
 | --- | --- | --- | --- | --- |
-| **10 GB** (~5–10 h) | 20 hours | **$0.00 / mo** (free tier) | ~$4–$6 / mo | $20+ / mo |
-| **100 GB** (~55 h) | 200 hours | **~$1.35 / mo** | ~$28 / mo | $20–$33 / mo |
-| **500 GB** (~275 h) | 1,000 hours | **~$7.35 / mo** | ~$140+ / mo | $33–$75+ / mo |
+| **10 GB** (~5–10 h) | 20 hours | **$0.00 / mo** (free tier) | ~$4–$6 / mo | $9–$16 / mo (Creator) |
+| **100 GB** (~55 h) | 200 hours | **~$1.35 / mo** | ~$28 / mo | $24.50–$40 / mo (Core) |
+| **500 GB** (~275 h) | 1,000 hours | **~$7.35 / mo** | ~$140+ / mo | $24.50–$40 / mo (Core) |
 
-*Pricing checked December 2026 based on Cloudflare R2 public list prices ($0.015/GB-month after 10 GB free, $0 egress, 10M Class B reads free). Workers and D1 free tiers cover typical personal, family, and indie creator traffic; heavy traffic on the $5/mo Workers Paid plan still avoids per-gigabyte egress fees.*
+*Pricing checked December 2026 based on Cloudflare R2 public list prices ($0.015/GB-month after 10 GB free, $0 egress, 10M Class B reads free). Workers and D1 free tiers cover typical personal, family, and indie creator traffic; heavy traffic on the $5/mo Workers Paid plan still avoids per-gigabyte egress fees.* *Vimeo prices are the 2026 plans (billed yearly–monthly), checked on [Vimeo's help center](https://help.vimeo.com/hc/en-us/articles/52596250640785) on 6 December 2026; the smallest plan whose storage fits the library is shown, and accounts Vimeo identifies as business use are moved to Studio at $400/mo.*
 
 ### Why Cloudflare R2 changes the math
 

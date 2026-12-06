@@ -38,6 +38,9 @@ Paid code-signing certificates and Apple Developer notarization cost recurring a
 ### Why can't I upload raw 4K files straight from a browser?
 Encoding 4K multi-bitrate HLS inside a browser is slow and unreliable, and doing it on a cloud server requires expensive 24/7 transcoding infrastructure. By encoding once locally in the lightweight Rust app (using your GPU), your videos upload cleanly, play everywhere, and cost $0 in cloud transcoding.
 
+### Can I move my videos from Vimeo?
+Yes. Download your videos from Vimeo (ideally the original files), then select them all in your file manager and drag them into the Skali window, or run `skali publish ~/vimeo-export/*.mp4`. Select the files rather than the folder: dropping a folder does not add its content. The [Vimeo migration guide](/migrate-from-vimeo/) explains what each Vimeo plan lets you download and the deadlines after cancelling. A direct Vimeo importer is written but not released yet, pending a test on a paid Vimeo plan.
+
 ### Drag-and-drop isn't working on Linux Wayland. What should I do?
 Some Wayland compositors restrict file drag-and-drop with `winit`. In Skali, you can copy files in your file manager and press **`Ctrl+V`** directly inside Skali, click **Add videos**, pass file paths as CLI arguments, or start Skali under XWayland (`WAYLAND_DISPLAY=""`).
 
