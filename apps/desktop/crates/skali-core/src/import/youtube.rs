@@ -191,26 +191,31 @@ pub fn locate_ytdlp(config: &AppConfig) -> Option<YtdlpBin> {
 }
 
 /// Checks GitHub (`yt-dlp/yt-dlp`) for a newer release than `installed.version`.
+/// Uses the rate-limit-free `/releases/latest` redirect first, with `api.github.com` fallback.
 pub async fn check_ytdlp_update(installed: &YtdlpBin) -> Result<YtdlpUpdateInfo> {
-    let client = reqwest::Client::builder()
-        .user_agent(format!("Skali/{APP_VERSION}"))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-    let val: Value = client
-        .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context("Could not reach GitHub yt-dlp releases")?
-        .error_for_status()?
-        .json()
-        .await?;
-    let latest_version = val
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .context("Missing tag_name in yt-dlp release")?
-        .trim()
-        .to_string();
+    let latest_version =
+        if let Ok(tag) = crate::updates::resolve_github_latest_tag("yt-dlp/yt-dlp").await {
+            tag
+        } else {
+            let client = reqwest::Client::builder()
+                .user_agent(format!("Skali/{APP_VERSION}"))
+                .timeout(std::time::Duration::from_secs(10))
+                .build()?;
+            let val: Value = client
+                .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .context("Could not reach GitHub yt-dlp releases")?
+                .error_for_status()?
+                .json()
+                .await?;
+            val.get("tag_name")
+                .and_then(|v| v.as_str())
+                .context("Missing tag_name in yt-dlp release")?
+                .trim()
+                .to_string()
+        };
     let update_available = is_ytdlp_version_newer(&latest_version, &installed.version);
     Ok(YtdlpUpdateInfo {
         latest_version,

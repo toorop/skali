@@ -1160,7 +1160,7 @@ impl App {
                 Task::none()
             }
             Message::OpenUrl(url) => {
-                let _ = open::that(url);
+                open_external_detached(url);
                 Task::none()
             }
             Message::Worker(ev) => match ev {
@@ -1574,7 +1574,7 @@ impl App {
             Message::AdminMagicLoginReady(res) => {
                 match res {
                     Ok(url) => {
-                        let _ = open::that(&url);
+                        open_external_detached(url);
                         self.inst_feedback = None;
                     }
                     Err(err) => {
@@ -1630,7 +1630,7 @@ impl App {
                     return Task::none();
                 };
                 if rel.app_asset.is_none() {
-                    let _ = open::that(&rel.html_url);
+                    open_external_detached(rel.html_url);
                     return Task::none();
                 }
                 self.app_updating = true;
@@ -1680,7 +1680,7 @@ impl App {
                                         }
                                         Err(err) => {
                                             if let Some(dir) = upd.file_path.parent() {
-                                                let _ = open::that(dir);
+                                                open_external_detached(dir.to_path_buf());
                                             }
                                             self.app_update_status = format!(
                                                 "Downloaded{verified}, failed to launch installer: {err}"
@@ -1689,7 +1689,7 @@ impl App {
                                     }
                                 }
                                 AppUpdateKind::MacosDmg => {
-                                    let _ = open::that(&upd.file_path);
+                                    open_external_detached(upd.file_path.clone());
                                     self.app_update_status = match lang {
                                         Language::Fr => format!(
                                             "Mise à jour téléchargée{verified} — DMG ouvert dans le Finder"
@@ -1723,7 +1723,7 @@ impl App {
                                 | AppUpdateKind::LinuxDeb
                                 | AppUpdateKind::LinuxTarball => {
                                     if let Some(dir) = upd.file_path.parent() {
-                                        let _ = open::that(dir);
+                                        open_external_detached(dir.to_path_buf());
                                     }
                                     let name = upd
                                         .file_path
@@ -1770,7 +1770,7 @@ impl App {
             Message::OpenGithubBugReport => {
                 let report = self.build_diagnostic_report();
                 let url = build_github_bug_report_url("[Skali App] ", &report);
-                let _ = open::that(url);
+                open_external_detached(url);
                 Task::none()
             }
             Message::CopyDiagnosticReport => {
@@ -2673,7 +2673,7 @@ impl App {
             Message::OpenLogsFolder => {
                 if let Ok(dir) = AppConfig::log_dir() {
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = open::that(dir);
+                    open_external_detached(dir);
                 }
                 Task::none()
             }
@@ -6391,6 +6391,17 @@ fn format_marginal_r2_cost(monthly_usd: f64, lang: Language) -> String {
             Language::En => format!("~${raw}/{unit}"),
         }
     }
+}
+
+/// Opens a URL or local folder/file without ever blocking the Iced UI thread
+/// (fixes Linux Wayland/xdg-open freezes when a file manager stays open).
+fn open_external_detached(target: impl Into<std::ffi::OsString>) {
+    let target = target.into();
+    let _ = std::thread::Builder::new()
+        .name("skali-open-external".into())
+        .spawn(move || {
+            let _ = open::that_detached(target);
+        });
 }
 
 fn cleanup_orphan_job_dirs(queue: &PublishQueue) {

@@ -67,13 +67,150 @@ struct GhAsset {
     browser_download_url: String,
 }
 
+/// Extracts the release tag (e.g. `v0.9.7` or `2026.12.01`) from a GitHub
+/// `/releases/latest` HTTP redirect `Location` URL.
+pub fn extract_tag_from_redirect_location(location: &str) -> Option<String> {
+    let trimmed = location.trim().trim_end_matches('/');
+    let (_, tag) = trimmed.rsplit_once("/releases/tag/")?;
+    let clean = tag.split(['?', '#']).next()?.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+/// Resolves the latest GitHub release tag for `repo` (e.g. `"toorop/skali"`) via the public
+/// web redirect `https://github.com/{repo}/releases/latest` (zero REST API rate limit).
+pub async fn resolve_github_latest_tag(repo: &str) -> Result<String> {
+    let no_redirect = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("Skali/{APP_VERSION}"))
+        .build()?;
+
+    let url = format!("https://github.com/{repo}/releases/latest");
+    let resp = no_redirect
+        .head(&url)
+        .send()
+        .await
+        .with_context(|| format!("Failed to reach {url}"))?;
+
+    if let Some(loc) = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(tag) = extract_tag_from_redirect_location(loc)
+    {
+        return Ok(tag);
+    }
+
+    anyhow::bail!(
+        "GitHub redirect did not return a release tag (HTTP {})",
+        resp.status()
+    )
+}
+
+/// Lists all asset filenames present in a `SHA256SUMS.txt` manifest.
+pub fn parse_sha256sums_asset_names(contents: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let clean_name = raw_name.trim_start_matches('*').trim_start_matches("./");
+        if !clean_name.is_empty() {
+            names.push(clean_name.to_string());
+        }
+    }
+    names
+}
+
 /// Fetches the latest published GitHub release for Skali (read-only, no tracking).
+///
+/// Uses the rate-limit-free `github.com/.../releases/latest` redirect + `SHA256SUMS.txt`
+/// manifest first so VPN / shared-IP / CGNAT users never hit the 60 req/h `api.github.com`
+/// ceiling, falling back to `api.github.com` only if redirect resolution fails.
 pub async fn fetch_latest_release() -> Result<LatestReleaseInfo> {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent(format!("Skali/{APP_VERSION}"))
         .build()?;
 
+    if let Ok(info) = fetch_latest_release_via_redirect(&http).await {
+        return Ok(info);
+    }
+
+    fetch_latest_release_via_api(&http).await
+}
+
+async fn fetch_latest_release_via_redirect(http: &reqwest::Client) -> Result<LatestReleaseInfo> {
+    let tag = resolve_github_latest_tag(GITHUB_REPO).await?;
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let html_url = format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}");
+    let base_dl = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}");
+    let checksums_url = format!("{base_dl}/SHA256SUMS.txt");
+
+    let mut asset_names: Vec<String> = Vec::new();
+    let mut has_checksums = false;
+    if let Ok(resp) = http.get(&checksums_url).send().await
+        && resp.status().is_success()
+        && let Ok(text) = resp.text().await
+    {
+        asset_names = parse_sha256sums_asset_names(&text);
+        has_checksums = !asset_names.is_empty();
+    }
+
+    // Deterministic fallback asset list if SHA256SUMS.txt wasn't reachable yet
+    if asset_names.is_empty() {
+        asset_names = vec![
+            format!("skali-web-{tag}.zip"),
+            format!("Skali-Setup-{tag}-x86_64.exe"),
+            format!("Skali-{tag}-macos-arm64.dmg"),
+            format!("Skali-{tag}-macos-x86_64.dmg"),
+            format!("Skali-{tag}-x86_64.AppImage"),
+            format!("skali_{version}_amd64.deb"),
+            format!("skali-{tag}-linux-x86_64.tar.gz"),
+        ];
+    }
+
+    let asset_pairs: Vec<(String, String)> = asset_names
+        .into_iter()
+        .map(|name| {
+            let url = format!("{base_dl}/{name}");
+            (name, url)
+        })
+        .collect();
+
+    let web_asset = asset_pairs
+        .iter()
+        .find(|(name, _)| name.starts_with("skali-web-") && name.ends_with(".zip"));
+    let app_asset = detect_platform_asset(&asset_pairs);
+
+    Ok(LatestReleaseInfo {
+        version,
+        tag,
+        html_url,
+        body: String::new(),
+        web_bundle_url: web_asset.map(|(_, u)| u.clone()),
+        web_bundle_name: web_asset.map(|(n, _)| n.clone()),
+        checksums_url: has_checksums.then_some(checksums_url),
+        app_asset,
+    })
+}
+
+async fn fetch_latest_release_via_api(http: &reqwest::Client) -> Result<LatestReleaseInfo> {
     let resp = http
         .get(GITHUB_RELEASES_API)
         .header("Accept", "application/vnd.github+json")
@@ -609,5 +746,32 @@ mod tests {
             Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".into())
         );
         assert_eq!(parse_sha256sums(manifest, "missing.dmg"), None);
+        assert_eq!(
+            parse_sha256sums_asset_names(manifest),
+            vec![
+                "Skali-v0.9.3-macos-arm64.dmg".to_string(),
+                "Skali-Setup-v0.9.3-x86_64.exe".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_tag_from_github_redirect_location() {
+        assert_eq!(
+            extract_tag_from_redirect_location(
+                "https://github.com/toorop/skali/releases/tag/v0.9.7"
+            ),
+            Some("v0.9.7".into())
+        );
+        assert_eq!(
+            extract_tag_from_redirect_location(
+                "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.01/"
+            ),
+            Some("2026.12.01".into())
+        );
+        assert_eq!(
+            extract_tag_from_redirect_location("https://github.com/toorop/skali/releases"),
+            None
+        );
     }
 }
