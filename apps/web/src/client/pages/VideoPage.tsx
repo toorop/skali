@@ -10,6 +10,23 @@ import { useAuth } from '../lib/auth';
 import { formatDate, formatDuration, formatFileSize, formatViews } from '../lib/format';
 import type { PlaybackInfo, VideoDetail } from '../lib/types';
 
+function readStoredUnlockToken(videoId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(`skali_unlock_${videoId}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredUnlockToken(videoId: string, token: string | null): void {
+  try {
+    if (token) window.sessionStorage.setItem(`skali_unlock_${videoId}`, token);
+    else window.sessionStorage.removeItem(`skali_unlock_${videoId}`);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 export function VideoPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -21,6 +38,12 @@ export function VideoPage() {
 
   const [video, setVideo] = useState<VideoDetail | null>(null);
   const [playback, setPlayback] = useState<PlaybackInfo | null>(null);
+  const [unlockToken, setUnlockToken] = useState<string | null>(() =>
+    id ? readStoredUnlockToken(id) : null,
+  );
+  const [passwordInput, setPasswordInput] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
   const [initialPos, setInitialPos] = useState(0);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,6 +51,12 @@ export function VideoPage() {
   const [showShare, setShowShare] = useState(false);
   const [shareInitialTime, setShareInitialTime] = useState(0);
   const currentTimeRef = useRef(0);
+
+  useEffect(() => {
+    setUnlockToken(id ? readStoredUnlockToken(id) : null);
+    setPasswordInput('');
+    setUnlockError(null);
+  }, [id]);
 
   const handleTimeChange = useCallback((sec: number) => {
     currentTimeRef.current = sec;
@@ -40,11 +69,25 @@ export function VideoPage() {
     setErrorStatus(null);
 
     const qs = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
-    Promise.all([
-      apiRequest<{ video: VideoDetail }>(`/api/videos/${id}${qs}`),
-      apiRequest<PlaybackInfo>(`/api/videos/${id}/playback${qs}`, { method: 'POST' }),
-    ])
-      .then(([vData, pData]) => {
+    const headers: Record<string, string> = unlockToken ? { 'X-Skali-Unlock': unlockToken } : {};
+
+    apiRequest<{ video: VideoDetail }>(`/api/videos/${id}${qs}`, { headers })
+      .then(async (vData) => {
+        if (cancelled) return;
+        if (vData.video.passwordRequired) {
+          if (unlockToken) {
+            // Stored unlock token is expired or revoked
+            writeStoredUnlockToken(id, null);
+            setUnlockToken(null);
+          }
+          setVideo(vData.video);
+          setPlayback(null);
+          return;
+        }
+        const pData = await apiRequest<PlaybackInfo>(`/api/videos/${id}/playback${qs}`, {
+          method: 'POST',
+          headers,
+        });
         if (cancelled) return;
         let startAt = 0;
         if (startParam > 0) {
@@ -74,7 +117,27 @@ export function VideoPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, shareToken, startParam]);
+  }, [id, shareToken, startParam, unlockToken]);
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id || !passwordInput.trim()) return;
+    setUnlocking(true);
+    setUnlockError(null);
+    try {
+      const res = await apiRequest<{ unlockToken: string }>(`/api/videos/${id}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify({ password: passwordInput.trim() }),
+      });
+      writeStoredUnlockToken(id, res.unlockToken);
+      setUnlockToken(res.unlockToken);
+      setPasswordInput('');
+    } catch {
+      setUnlockError(t('video.passwordInvalid'));
+    } finally {
+      setUnlocking(false);
+    }
+  };
 
   const handleProgressSave = useCallback(
     (positionSec: number, completed: boolean) => {
@@ -97,8 +160,10 @@ export function VideoPage() {
   const handleViewThresholdReached = useCallback(() => {
     if (!id) return;
     const qs = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
+    const headers: Record<string, string> = unlockToken ? { 'X-Skali-Unlock': unlockToken } : {};
     void apiRequest<{ counted: boolean; viewsCount: number }>(`/api/videos/${id}/view${qs}`, {
       method: 'POST',
+      headers,
     })
       .then((res) => {
         if (typeof res.viewsCount === 'number') {
@@ -106,7 +171,7 @@ export function VideoPage() {
         }
       })
       .catch(() => {});
-  }, [id, shareToken]);
+  }, [id, shareToken, unlockToken]);
 
   if (loading) {
     return (
@@ -130,6 +195,39 @@ export function VideoPage() {
             {t('video.signInToWatch')}
           </Link>
         )}
+      </main>
+    );
+  }
+
+  if (video?.passwordRequired) {
+    return (
+      <main className="mx-auto max-w-md px-4 py-16">
+        <div className="rounded-xl border bg-[var(--surface)] p-6 text-center shadow-lg">
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]">
+            <Lock className="h-5 w-5" />
+          </div>
+          <h1 className="text-base font-semibold text-[var(--fg)]">{video.title}</h1>
+          <p className="mt-1.5 text-xs text-[var(--muted)]">{t('video.passwordGateHint')}</p>
+          <form onSubmit={handleUnlockSubmit} className="mt-5 space-y-3 text-left">
+            <input
+              type="password"
+              required
+              autoFocus
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder={t('video.passwordPlaceholder')}
+              className="w-full rounded-md border bg-[var(--bg)] px-3 py-2 text-sm text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            {unlockError && <p className="text-xs text-red-400">{unlockError}</p>}
+            <button
+              type="submit"
+              disabled={unlocking || !passwordInput.trim()}
+              className="w-full rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+            >
+              {unlocking ? t('common.loading') : t('video.passwordUnlock')}
+            </button>
+          </form>
+        </div>
       </main>
     );
   }
@@ -303,6 +401,7 @@ export function VideoPage() {
       <CommentSection
         videoId={video.id}
         shareToken={shareToken}
+        unlockToken={unlockToken ?? undefined}
         allowComments={video.allowComments}
       />
 
@@ -312,6 +411,7 @@ export function VideoPage() {
           targetId={video.id}
           title={video.title}
           visibility={video.visibility}
+          passwordProtected={Boolean(video.passwordProtected)}
           allowEmbed={video.allowEmbed}
           initialTimeSec={shareInitialTime}
           isAdmin={user?.role === 'admin'}

@@ -171,6 +171,54 @@ export function resolveRelativeHlsPath(baseFilePath: string, uri: string): strin
   return sanitizeRelativeMediaPath(`${baseDir}${cleanUri}`);
 }
 
+export interface HlsProbeSegment {
+  segmentPath: string;
+  sizeBytes: number | null;
+}
+
+/**
+ * Finds the first playable media segment (`.m4s` / `.ts`, falling back to `init.mp4`)
+ * for a video's HLS package using at most 3 R2 operations.
+ * Used by `/api/admin/stream-health` so external clients (Admin browser, Desktop, CLI/n8n)
+ * can fetch 64 bytes through the real public Cloudflare edge and detect HTML restriction pages.
+ */
+export async function resolveHlsProbeSegment(
+  bucket: R2Bucket,
+  videoId: string,
+  masterRelativePath = 'hls/master.m3u8',
+): Promise<HlsProbeSegment | null> {
+  const safeMaster = sanitizeRelativeMediaPath(masterRelativePath);
+  if (!safeMaster) return null;
+
+  const masterObj = await bucket.get(buildR2Key(videoId, safeMaster));
+  if (!masterObj) return null;
+
+  const variants = parseMasterPlaylist(await masterObj.text());
+  const firstVariant = variants[0];
+  if (!firstVariant) return null;
+
+  const variantPlaylistPath = resolveRelativeHlsPath(safeMaster, firstVariant.uri);
+  if (!variantPlaylistPath) return null;
+
+  const playlistObj = await bucket.get(buildR2Key(videoId, variantPlaylistPath));
+  if (!playlistObj) return null;
+
+  const parsed = parseMediaPlaylist(await playlistObj.text());
+  const candidateUri = parsed.segmentUris[0] ?? parsed.initUri;
+  if (!candidateUri) return null;
+
+  const segmentPath = resolveRelativeHlsPath(variantPlaylistPath, candidateUri);
+  if (!segmentPath) return null;
+
+  const head = await bucket.head(buildR2Key(videoId, segmentPath));
+  if (!head) return null;
+
+  return {
+    segmentPath,
+    sizeBytes: head.size,
+  };
+}
+
 /**
  * Resolves a download plan for legacy HLS-only videos (uploaded before Plan C standard MP4).
  * Reads `master.m3u8`, picks the highest variant, reads its `playlist.m3u8` in exact segment order,

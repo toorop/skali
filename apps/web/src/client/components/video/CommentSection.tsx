@@ -10,10 +10,16 @@ import type { CommentItem } from '../../lib/types';
 interface CommentSectionProps {
   videoId: string;
   shareToken?: string;
+  unlockToken?: string;
   allowComments: boolean;
 }
 
-export function CommentSection({ videoId, shareToken, allowComments }: CommentSectionProps) {
+export function CommentSection({
+  videoId,
+  shareToken,
+  unlockToken,
+  allowComments,
+}: CommentSectionProps) {
   const { t, locale } = useI18n();
   const { user } = useAuth();
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -23,14 +29,16 @@ export function CommentSection({ videoId, shareToken, allowComments }: CommentSe
   const loadComments = useCallback(async () => {
     try {
       const qs = shareToken ? `?share=${encodeURIComponent(shareToken)}` : '';
+      const headers: Record<string, string> = unlockToken ? { 'X-Skali-Unlock': unlockToken } : {};
       const data = await apiRequest<{ comments: CommentItem[] }>(
         `/api/videos/${videoId}/comments${qs}`,
+        { headers },
       );
       setComments(data.comments);
     } catch {
       setComments([]);
     }
-  }, [videoId, shareToken]);
+  }, [videoId, shareToken, unlockToken]);
 
   useEffect(() => {
     void loadComments();

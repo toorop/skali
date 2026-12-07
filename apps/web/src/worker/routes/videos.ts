@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import * as schema from '../db/schema';
 import type { AppBindings } from '../env';
-import { hmacSha256Base64Url, nowSec, randomId } from '../lib/crypto';
+import { hashVideoPassword, hmacSha256Base64Url, nowSec, randomId } from '../lib/crypto';
 import { requireAuth } from '../middleware/guards';
 import {
   canPlayVideo,
@@ -12,6 +12,7 @@ import {
   getAccessibleVideoIds,
   isDownloadAllowedForActor,
   resolveShareLink,
+  resolveVideoUnlock,
 } from '../services/access';
 import {
   resolveLegacyHlsDownloadPlan,
@@ -23,6 +24,7 @@ import {
   buildMediaUrl,
   issueDownloadToken,
   issueMediaToken,
+  issueUnlockToken,
 } from '../services/playback';
 import { buildR2Key } from '../services/r2-sign';
 
@@ -61,6 +63,7 @@ export async function formatVideoSummary(
     allowComments: video.allowComments,
     allowEmbed: video.allowEmbed,
     allowDownload: video.allowDownload,
+    passwordProtected: Boolean(video.passwordProtected),
     viewsCount: video.viewsCount,
     thumbnailUrl,
     tags: videoTagNames,
@@ -228,6 +231,7 @@ videoRoutes.get('/tags', async (c) => {
 videoRoutes.get('/:id', async (c) => {
   const videoId = c.req.param('id');
   const shareToken = c.req.query('share');
+  const unlockToken = c.req.header('x-skali-unlock') || c.req.query('unlock');
   const db = c.get('db');
   const user = c.get('user');
 
@@ -237,8 +241,42 @@ videoRoutes.get('/:id', async (c) => {
   }
 
   const shareCtx = await resolveShareLink(db, shareToken);
-  const allowed = await canViewVideoMetadata(db, user, video, shareCtx);
+  const unlockCtx = await resolveVideoUnlock(db, c.env.PLAYBACK_HMAC_SECRET, video, unlockToken);
+  const allowed = await canViewVideoMetadata(db, user, video, shareCtx, unlockCtx);
   if (!allowed) {
+    if (video.passwordProtected && video.uploadStatus === 'ready' && video.visibility !== 'draft') {
+      return c.json({
+        data: {
+          video: {
+            id: video.id,
+            title: video.title,
+            description: '',
+            visibility: video.visibility,
+            uploadStatus: video.uploadStatus,
+            durationSec: video.durationSec,
+            width: video.width,
+            height: video.height,
+            fps: video.fps,
+            recordedAt: null,
+            publishedAt: null,
+            allowComments: false,
+            allowEmbed: video.allowEmbed,
+            allowDownload: false,
+            passwordProtected: true,
+            passwordRequired: true,
+            viewsCount: 0,
+            thumbnailUrl: null,
+            tags: [],
+            tagItems: [],
+            collections: [],
+            chapters: [],
+            progress: null,
+            createdAt: video.createdAt,
+            updatedAt: video.updatedAt,
+          },
+        },
+      });
+    }
     return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, user ? 403 : 401);
   }
 
@@ -325,6 +363,70 @@ videoRoutes.get('/:id', async (c) => {
   });
 });
 
+const unlockSchema = z.object({
+  password: z.string().trim().min(1).max(200),
+});
+
+/**
+ * Verifies a viewing password for a password-protected video and issues a stateless
+ * HMAC unlock token (zero cookies, works inside cross-site `<iframe>` embeds).
+ */
+videoRoutes.post('/:id/unlock', zValidator('json', unlockSchema), async (c) => {
+  const videoId = c.req.param('id');
+  const { password } = c.req.valid('json');
+  const db = c.get('db');
+
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (
+    !video ||
+    video.uploadStatus !== 'ready' ||
+    video.visibility === 'draft' ||
+    !video.passwordProtected
+  ) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const secret = c.env.PLAYBACK_HMAC_SECRET;
+  if (!secret) {
+    return c.json({ error: { code: 'SERVER_ERROR', message: 'Signing secret not configured' } }, 500);
+  }
+
+  const passwordHash = await hashVideoPassword(secret, videoId, password);
+  const now = nowSec();
+  const candidates = await db
+    .select()
+    .from(schema.videoPasswords)
+    .where(
+      and(
+        eq(schema.videoPasswords.videoId, videoId),
+        eq(schema.videoPasswords.passwordHash, passwordHash),
+        isNull(schema.videoPasswords.revokedAt),
+      ),
+    )
+    .all();
+
+  const matched = candidates.find((row) => row.expiresAt === null || row.expiresAt > now);
+  if (!matched) {
+    return c.json(
+      { error: { code: 'INVALID_PASSWORD', message: 'Invalid or expired password' } },
+      403,
+    );
+  }
+
+  await db
+    .update(schema.videoPasswords)
+    .set({ lastUsedAt: now })
+    .where(eq(schema.videoPasswords.id, matched.id));
+
+  const issued = await issueUnlockToken(secret, video.id, matched.id, video.mediaVersion);
+  return c.json({
+    data: {
+      unlockToken: issued.token,
+      expiresAt: issued.expiresAt,
+    },
+  });
+});
+
 /**
  * Decoupled playback authorization endpoint.
  * Issues a stateless HMAC token for `/media/:videoId/:token/...`.
@@ -333,6 +435,7 @@ videoRoutes.get('/:id', async (c) => {
 videoRoutes.post('/:id/playback', async (c) => {
   const videoId = c.req.param('id');
   const shareToken = c.req.query('share');
+  const unlockToken = c.req.header('x-skali-unlock') || c.req.query('unlock');
   const db = c.get('db');
   const user = c.get('user');
 
@@ -342,8 +445,12 @@ videoRoutes.post('/:id/playback', async (c) => {
   }
 
   const shareCtx = await resolveShareLink(db, shareToken);
-  const playable = await canPlayVideo(db, user, video, shareCtx);
+  const unlockCtx = await resolveVideoUnlock(db, c.env.PLAYBACK_HMAC_SECRET, video, unlockToken);
+  const playable = await canPlayVideo(db, user, video, shareCtx, unlockCtx);
   if (!playable) {
+    if (video.passwordProtected && video.uploadStatus === 'ready' && video.visibility !== 'draft') {
+      return c.json({ error: { code: 'PASSWORD_REQUIRED', message: 'Password required' } }, 403);
+    }
     return c.json({ error: { code: 'FORBIDDEN', message: 'Playback not authorized' } }, user ? 403 : 401);
   }
 
@@ -421,6 +528,7 @@ videoRoutes.post('/:id/playback', async (c) => {
 videoRoutes.post('/:id/view', async (c) => {
   const videoId = c.req.param('id');
   const shareToken = c.req.query('share');
+  const unlockToken = c.req.header('x-skali-unlock') || c.req.query('unlock');
   const db = c.get('db');
   const user = c.get('user');
 
@@ -430,7 +538,8 @@ videoRoutes.post('/:id/view', async (c) => {
   }
 
   const shareCtx = await resolveShareLink(db, shareToken);
-  const playable = await canPlayVideo(db, user, video, shareCtx);
+  const unlockCtx = await resolveVideoUnlock(db, c.env.PLAYBACK_HMAC_SECRET, video, unlockToken);
+  const playable = await canPlayVideo(db, user, video, shareCtx, unlockCtx);
   if (!playable) {
     return c.json({ error: { code: 'FORBIDDEN', message: 'Playback not authorized' } }, user ? 403 : 401);
   }
@@ -466,6 +575,19 @@ videoRoutes.post('/:id/view', async (c) => {
       .bind(videoId)
       .run();
     viewsCount = video.viewsCount + 1;
+
+    if (shareCtx) {
+      await c.env.DB.prepare('UPDATE share_links SET views_count = views_count + 1 WHERE id = ?')
+        .bind(shareCtx.linkId)
+        .run();
+    }
+    if (unlockCtx) {
+      await c.env.DB.prepare(
+        'UPDATE video_passwords SET views_count = views_count + 1, last_used_at = ? WHERE id = ?',
+      )
+        .bind(now, unlockCtx.passwordId)
+        .run();
+    }
   }
 
   return c.json({ data: { counted, viewsCount } });
@@ -508,6 +630,7 @@ videoRoutes.put('/:id/progress', requireAuth, zValidator('json', progressSchema)
 videoRoutes.get('/:id/comments', async (c) => {
   const videoId = c.req.param('id');
   const shareToken = c.req.query('share');
+  const unlockToken = c.req.header('x-skali-unlock') || c.req.query('unlock');
   const db = c.get('db');
   const user = c.get('user');
 
@@ -517,7 +640,8 @@ videoRoutes.get('/:id/comments', async (c) => {
   }
 
   const shareCtx = await resolveShareLink(db, shareToken);
-  if (!(await canViewVideoMetadata(db, user, video, shareCtx))) {
+  const unlockCtx = await resolveVideoUnlock(db, c.env.PLAYBACK_HMAC_SECRET, video, unlockToken);
+  if (!(await canViewVideoMetadata(db, user, video, shareCtx, unlockCtx))) {
     return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, user ? 403 : 401);
   }
 

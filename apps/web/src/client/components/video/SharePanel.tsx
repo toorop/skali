@@ -147,6 +147,7 @@ export interface SharePanelProps {
   slug?: string;
   title: string;
   visibility: Visibility;
+  passwordProtected?: boolean;
   allowEmbed?: boolean;
   initialTimeSec?: number;
   isAdmin: boolean;
@@ -159,6 +160,7 @@ export function SharePanel({
   slug,
   title,
   visibility,
+  passwordProtected = false,
   allowEmbed = false,
   initialTimeSec = 0,
   isAdmin,
@@ -174,7 +176,7 @@ export function SharePanel({
   const showLinkSection = !isDraft;
   const showStartAt = targetType === 'video' && !isDraft;
   const showSocials = isPublic;
-  const showEmbedSection = targetType === 'video' && isPublic && allowEmbed;
+  const showEmbedSection = targetType === 'video' && (isPublic || passwordProtected) && allowEmbed;
   const showSecretSection = isAdmin;
 
   const [useStartAt, setUseStartAt] = useState(false);

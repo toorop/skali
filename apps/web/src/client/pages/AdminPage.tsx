@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Bug,
   Check,
@@ -7,14 +8,19 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Copy,
+  Eye,
+  EyeOff,
   Film,
   Folder,
   HardDrive,
   KeyRound,
   Link2,
+  Lock,
   Plus,
+  RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Trash2,
   Users,
   X,
@@ -32,6 +38,7 @@ import {
   formatDuration,
   formatStorageSize,
   formatUsdMonthly,
+  formatViews,
 } from '../lib/format';
 import { generateCollectionOgCardBlob, generateSiteOgCardBlob } from '../lib/ogCanvas';
 import type {
@@ -40,11 +47,49 @@ import type {
   CollectionItem,
   GroupItem,
   ShareLinkItem,
+  VideoPasswordItem,
   VideoSummary,
 } from '../lib/types';
 
 type AdminTab = 'videos' | 'collections' | 'users' | 'shares' | 'keys' | 'settings';
-type VisibilityFilter = 'all' | 'draft' | 'public' | 'restricted' | 'private';
+type VisibilityFilter = 'all' | 'draft' | 'public' | 'restricted' | 'password' | 'private';
+
+type StreamHealthState =
+  | { status: 'idle' | 'checking' | 'no_videos' }
+  | { status: 'healthy'; videoTitle: string | null }
+  | { status: 'restricted'; httpStatus: number; contentType: string; detail: string }
+  | { status: 'error'; detail: string };
+
+function isBinaryVideoProbeSample(bytes: Uint8Array, contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml')) return false;
+  if (bytes.length === 0) return false;
+  // Reject HTML markup disguised under another Content-Type
+  let firstNonWs = 0;
+  while (
+    firstNonWs < bytes.length &&
+    (bytes[firstNonWs] === 0x20 ||
+      bytes[firstNonWs] === 0x09 ||
+      bytes[firstNonWs] === 0x0a ||
+      bytes[firstNonWs] === 0x0d)
+  ) {
+    firstNonWs++;
+  }
+  if (firstNonWs < bytes.length && bytes[firstNonWs] === 0x3c) {
+    // Starts with '<' (e.g. <!DOCTYPE html> or <html>)
+    return false;
+  }
+  // MPEG-TS sync byte 0x47
+  if (bytes[0] === 0x47) return true;
+  // ISO BMFF / fMP4 box type at bytes 4..8 (`ftyp`, `styp`, `moof`, `sidx`, `mdat`, `free`)
+  if (bytes.length >= 8) {
+    const boxType = String.fromCharCode(bytes[4]!, bytes[5]!, bytes[6]!, bytes[7]!);
+    if (['ftyp', 'styp', 'moof', 'sidx', 'mdat', 'free', 'moov'].includes(boxType)) {
+      return true;
+    }
+  }
+  return ct.startsWith('video/') || ct.includes('octet-stream') || ct.includes('mp4');
+}
 
 const ADMIN_PAGE_SIZE_OPTIONS = [15, 30, 50, 100] as const;
 const ADMIN_PAGE_SIZE_STORAGE_KEY = 'skali:admin_videos_page_size';
@@ -123,7 +168,10 @@ export function AdminPage() {
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [shareLinks, setShareLinks] = useState<ShareLinkItem[]>([]);
+  const [videoPasswords, setVideoPasswords] = useState<VideoPasswordItem[]>([]);
+  const [revealedPwIds, setRevealedPwIds] = useState<Record<string, boolean>>({});
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+  const [streamHealth, setStreamHealth] = useState<StreamHealthState>({ status: 'idle' });
 
   // Forms state
   const [newColTitle, setNewColTitle] = useState('');
@@ -221,7 +269,13 @@ export function AdminPage() {
   const filteredVideos = useMemo(() => {
     const tokens = normalizeForFilter(adminQuery).split(/\s+/).filter(Boolean);
     return videos.filter((v) => {
-      if (visibilityFilter !== 'all' && v.visibility !== visibilityFilter) return false;
+      if (visibilityFilter === 'password') {
+        if (!(v.visibility === 'private' && v.passwordProtected)) return false;
+      } else if (visibilityFilter === 'private') {
+        if (!(v.visibility === 'private' && !v.passwordProtected)) return false;
+      } else if (visibilityFilter !== 'all' && v.visibility !== visibilityFilter) {
+        return false;
+      }
       if (tokens.length === 0) return true;
       const haystack = normalizeForFilter(
         `${v.title} ${v.description || ''} ${(v.tags ?? []).join(' ')} ${v.recordedAt || ''}`,
@@ -270,12 +324,15 @@ export function AdminPage() {
 
   const loadAll = useCallback(async () => {
     if (user?.role !== 'admin') return;
-    const [vRes, cRes, gRes, uRes, sRes, kRes] = await Promise.all([
+    const [vRes, cRes, gRes, uRes, sRes, pwRes, kRes] = await Promise.all([
       apiRequest<{ videos: VideoSummary[] }>('/api/admin/videos'),
       apiRequest<{ collections: CollectionItem[] }>('/api/admin/collections'),
       apiRequest<{ groups: GroupItem[] }>('/api/admin/groups'),
       apiRequest<{ users: AdminUserItem[] }>('/api/admin/users'),
       apiRequest<{ shareLinks: ShareLinkItem[] }>('/api/admin/share-links'),
+      apiRequest<{ passwords: VideoPasswordItem[] }>('/api/admin/video-passwords').catch(() => ({
+        passwords: [],
+      })),
       apiRequest<{ apiKeys: ApiKeyItem[] }>('/api/admin/api-keys'),
     ]);
     setVideos(vRes.videos);
@@ -283,12 +340,61 @@ export function AdminPage() {
     setGroups(gRes.groups);
     setUsers(uRes.users);
     setShareLinks(sRes.shareLinks);
+    setVideoPasswords(pwRes.passwords);
     setApiKeys(kRes.apiKeys);
   }, [user]);
 
+  const checkStreamHealth = useCallback(async () => {
+    if (user?.role !== 'admin') return;
+    setStreamHealth({ status: 'checking' });
+    try {
+      const target = await apiRequest<{
+        status: 'ready' | 'no_videos';
+        videoTitle: string | null;
+        probeUrl: string | null;
+      }>('/api/admin/stream-health');
+      if (target.status !== 'ready' || !target.probeUrl) {
+        setStreamHealth({ status: 'no_videos' });
+        return;
+      }
+      const res = await fetch(target.probeUrl, {
+        headers: { Range: 'bytes=0-63' },
+        cache: 'no-store',
+      });
+      const ct = res.headers.get('content-type') || '';
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (res.status !== 200 && res.status !== 206) {
+        setStreamHealth({
+          status: 'restricted',
+          httpStatus: res.status,
+          contentType: ct || 'unknown',
+          detail: `HTTP ${res.status}`,
+        });
+        return;
+      }
+      if (!isBinaryVideoProbeSample(buf, ct)) {
+        const snippet = new TextDecoder().decode(buf.slice(0, 64)).replace(/\s+/g, ' ').trim();
+        setStreamHealth({
+          status: 'restricted',
+          httpStatus: res.status,
+          contentType: ct || 'unknown',
+          detail: snippet || ct || 'non-binary response',
+        });
+        return;
+      }
+      setStreamHealth({ status: 'healthy', videoTitle: target.videoTitle });
+    } catch (err) {
+      setStreamHealth({
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Network error',
+      });
+    }
+  }, [user?.role]);
+
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    void checkStreamHealth();
+  }, [loadAll, checkStreamHealth]);
 
   const copyText = async (id: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -605,6 +711,40 @@ export function AdminPage() {
         ))}
       </div>
 
+      {/* Stream restriction alert (Cloudflare CDN HTML interception) */}
+      {streamHealth.status === 'restricted' && (
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-red-500/45 bg-red-500/10 px-4 py-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+            <div className="space-y-1">
+              <p className="font-semibold text-red-300">{t('admin.streamRestrictedTitle')}</p>
+              <p className="text-[var(--muted)]">
+                {t('admin.streamRestrictedBody')
+                  .replace('{status}', String(streamHealth.httpStatus))
+                  .replace('{contentType}', streamHealth.contentType)}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href="https://skali.dppst.com/docs/cloudflare-terms/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-md bg-red-500/20 px-3 py-1.5 font-medium text-red-200 transition hover:bg-red-500/30"
+            >
+              {t('admin.streamRestrictedGuide')}
+            </a>
+            <button
+              type="button"
+              onClick={() => void checkStreamHealth()}
+              className="rounded-md border px-2.5 py-1.5 text-[var(--fg)] transition hover:bg-[var(--surface-hover)]"
+            >
+              {t('admin.streamRetest')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* TAB: VIDEOS */}
       {tab === 'videos' && (
         <div className="space-y-5">
@@ -660,6 +800,33 @@ export function AdminPage() {
               </div>
 
               <div className="flex items-center gap-2.5">
+                {streamHealth.status === 'healthy' && (
+                  <button
+                    type="button"
+                    onClick={() => void checkStreamHealth()}
+                    title={t('admin.streamHealthyTip')}
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{t('admin.streamHealthyBadge')}</span>
+                  </button>
+                )}
+                {streamHealth.status === 'checking' && (
+                  <span className="inline-flex items-center gap-1 rounded-full border bg-[var(--bg)] px-2.5 py-0.5 text-[11px] text-[var(--muted)]">
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                    <span>{t('admin.streamChecking')}</span>
+                  </span>
+                )}
+                {streamHealth.status === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => void checkStreamHealth()}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/20"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{t('admin.streamRetest')}</span>
+                  </button>
+                )}
                 {storageSummary.monthlyUsd === 0 ? (
                   <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                     {t('admin.storageFreeTierBadge')}
@@ -713,9 +880,16 @@ export function AdminPage() {
                     count: videos.filter((v) => v.visibility === 'restricted').length,
                   },
                   {
+                    id: 'password',
+                    label: t('visibility.password'),
+                    count: videos.filter((v) => v.visibility === 'private' && v.passwordProtected)
+                      .length,
+                  },
+                  {
                     id: 'private',
                     label: t('visibility.private'),
-                    count: videos.filter((v) => v.visibility === 'private').length,
+                    count: videos.filter((v) => v.visibility === 'private' && !v.passwordProtected)
+                      .length,
                   },
                 ] as Array<{ id: VisibilityFilter; label: string; count: number }>
               ).map((pill) => {
@@ -829,13 +1003,22 @@ export function AdminPage() {
                       </td>
                       <td className="px-4 py-3">
                         <span
-                          className={`rounded border px-2 py-0.5 text-[11px] ${
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
                             v.visibility === 'draft'
                               ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                              : ''
+                              : v.visibility === 'private' && v.passwordProtected
+                                ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                                : ''
                           }`}
                         >
-                          {t(`visibility.${v.visibility}`)}
+                          {v.visibility === 'private' && v.passwordProtected && (
+                            <Lock className="h-3 w-3" />
+                          )}
+                          <span>
+                            {v.visibility === 'private' && v.passwordProtected
+                              ? t('visibility.password')
+                              : t(`visibility.${v.visibility}`)}
+                          </span>
                         </span>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
@@ -1402,54 +1585,320 @@ export function AdminPage() {
         </div>
       )}
 
-      {/* TAB: SHARE LINKS */}
-      {tab === 'shares' && (
-        <div className="space-y-2">
-          {shareLinks.map((l) => (
-            <div
-              key={l.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="font-medium">
-                  {l.label || `${l.targetType} / ${l.targetId}`}
-                  {l.revokedAt && (
-                    <span className="ml-2 text-red-400">({t('admin.revoked')})</span>
-                  )}
+      {/* TAB: SHARE LINKS & VIDEO PASSWORDS */}
+      {tab === 'shares' && (() => {
+        const now = Math.floor(Date.now() / 1000);
+        const inactiveLinksCount = shareLinks.filter(
+          (l) => l.revokedAt !== null || (l.expiresAt !== null && l.expiresAt <= now),
+        ).length;
+        const inactivePasswordsCount = videoPasswords.filter(
+          (p) => p.revokedAt !== null || (p.expiresAt !== null && p.expiresAt <= now),
+        ).length;
+
+        return (
+          <div className="space-y-8">
+            {/* Section 1: Secret share links */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Link2 className="h-4 w-4 text-[var(--accent)]" />
+                  <h2 className="text-sm font-semibold">
+                    {t('admin.secretLinksHeading')} ({shareLinks.length})
+                  </h2>
                 </div>
-                <div className="truncate font-mono text-[11px] text-[var(--muted)]">{l.url}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[var(--muted)]">{l.viewsCount} vues</span>
-                {!l.revokedAt && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`sh-${l.id}`, l.url)}
-                      className="rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
-                    >
-                      {copiedId === `sh-${l.id}` ? t('common.copied') : t('common.copy')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/share-links/${l.id}`, { method: 'DELETE' });
-                        await loadAll();
-                      }}
-                      className="rounded border border-red-500/30 px-2 py-1 text-red-400 hover:bg-red-500/10"
-                    >
-                      {t('admin.revoke')}
-                    </button>
-                  </>
+                {inactiveLinksCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(t('admin.purgeInactiveLinksConfirm'))) return;
+                      await apiRequest('/api/admin/share-links/inactive', { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-500/35 px-2.5 py-1 text-xs text-red-400 transition hover:bg-red-500/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>
+                      {t('admin.purgeInactive')} ({inactiveLinksCount})
+                    </span>
+                  </button>
                 )}
               </div>
-            </div>
-          ))}
-          {shareLinks.length === 0 && (
-            <p className="text-xs text-[var(--muted)]">{t('common.noResults')}</p>
-          )}
-        </div>
-      )}
+
+              <div className="space-y-2">
+                {shareLinks.map((l) => {
+                  const isRevoked = l.revokedAt !== null;
+                  const isExpired = !isRevoked && l.expiresAt !== null && l.expiresAt <= now;
+                  const isActive = !isRevoked && !isExpired;
+                  return (
+                    <div
+                      key={l.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {l.targetPath ? (
+                            <Link
+                              to={l.targetPath}
+                              className="font-medium text-[var(--fg)] hover:underline"
+                            >
+                              {l.targetTitle || `${l.targetType} / ${l.targetId}`}
+                            </Link>
+                          ) : (
+                            <span className="font-medium">
+                              {l.targetTitle || `${l.targetType} / ${l.targetId}`}
+                            </span>
+                          )}
+                          {l.label && (
+                            <span className="rounded bg-[var(--bg)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
+                              {l.label}
+                            </span>
+                          )}
+                          {isRevoked ? (
+                            <span className="rounded border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-400">
+                              {t('admin.revoked')}
+                            </span>
+                          ) : isExpired ? (
+                            <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
+                              {t('admin.expired')}
+                            </span>
+                          ) : (
+                            <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400">
+                              {t('admin.active')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-[var(--muted)]">
+                          {l.url}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted)]">
+                          <span className="tabular-nums">{formatViews(l.viewsCount, locale)}</span>
+                          <span>
+                            {t('admin.createdOn')} {formatDate(l.createdAt, locale)}
+                          </span>
+                          {l.expiresAt && (
+                            <span>
+                              {t('admin.expiresOn')} {formatDate(l.expiresAt, locale)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {isActive && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void copyText(`sh-${l.id}`, l.url)}
+                              className="rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
+                            >
+                              {copiedId === `sh-${l.id}` ? t('common.copied') : t('common.copy')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiRequest(`/api/admin/share-links/${l.id}`, {
+                                  method: 'DELETE',
+                                });
+                                await loadAll();
+                              }}
+                              className="rounded border border-amber-500/35 px-2 py-1 text-amber-400 hover:bg-amber-500/10"
+                            >
+                              {t('admin.revoke')}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm(t('common.confirmDelete'))) return;
+                            await apiRequest(`/api/admin/share-links/${l.id}?permanent=1`, {
+                              method: 'DELETE',
+                            });
+                            await loadAll();
+                          }}
+                          title={t('common.delete')}
+                          className="rounded border border-red-500/30 p-1 text-red-400 hover:bg-red-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {shareLinks.length === 0 && (
+                  <p className="text-xs text-[var(--muted)]">{t('common.noResults')}</p>
+                )}
+              </div>
+            </section>
+
+            {/* Section 2: Video passwords (festivals / screeners / clients) */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock className="h-4 w-4 text-indigo-400" />
+                  <h2 className="text-sm font-semibold">
+                    {t('admin.videoPasswordsHeading')} ({videoPasswords.length})
+                  </h2>
+                </div>
+                {inactivePasswordsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(t('admin.purgeInactivePasswordsConfirm'))) return;
+                      await apiRequest('/api/admin/video-passwords/inactive', { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-500/35 px-2.5 py-1 text-xs text-red-400 transition hover:bg-red-500/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>
+                      {t('admin.purgeInactive')} ({inactivePasswordsCount})
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {videoPasswords.map((pw) => {
+                  const isRevoked = pw.revokedAt !== null;
+                  const isExpired = !isRevoked && pw.expiresAt !== null && pw.expiresAt <= now;
+                  const isActive = !isRevoked && !isExpired;
+                  const revealed = Boolean(revealedPwIds[pw.id]);
+                  return (
+                    <div
+                      key={pw.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-[var(--surface)] px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to={`/v/${pw.videoId}`}
+                            className="font-medium text-[var(--fg)] hover:underline"
+                          >
+                            {pw.videoTitle || pw.videoId}
+                          </Link>
+                          <span className="rounded bg-[var(--bg)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
+                            {pw.label || t('admin.passwordNoLabel')}
+                          </span>
+                          {isRevoked ? (
+                            <span className="rounded border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-400">
+                              {t('admin.revoked')}
+                            </span>
+                          ) : isExpired ? (
+                            <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
+                              {t('admin.expired')}
+                            </span>
+                          ) : (
+                            <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400">
+                              {t('admin.active')}
+                            </span>
+                          )}
+                          {!pw.passwordProtected && (
+                            <span className="text-[10px] text-amber-400">
+                              ({t('admin.passwordsInactiveShort')})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted)]">
+                          {pw.password && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[var(--fg)]/90">
+                              <span>{revealed ? pw.password : '••••••••'}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedPwIds((prev) => ({
+                                    ...prev,
+                                    [pw.id]: !prev[pw.id],
+                                  }))
+                                }
+                                title={
+                                  revealed ? t('admin.hidePassword') : t('admin.showPassword')
+                                }
+                                className="rounded p-0.5 text-[var(--muted)] hover:text-[var(--fg)]"
+                              >
+                                {revealed ? (
+                                  <EyeOff className="h-3 w-3" />
+                                ) : (
+                                  <Eye className="h-3 w-3" />
+                                )}
+                              </button>
+                            </span>
+                          )}
+                          <span className="tabular-nums">{formatViews(pw.viewsCount, locale)}</span>
+                          {pw.lastUsedAt && (
+                            <span>
+                              {t('admin.lastUsedAt')} {formatDate(pw.lastUsedAt, locale)}
+                            </span>
+                          )}
+                          {pw.expiresAt && (
+                            <span>
+                              {t('admin.expiresOn')} {formatDate(pw.expiresAt, locale)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {isActive && pw.password && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`pw-${pw.id}`, pw.password!)}
+                            className="rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
+                          >
+                            {copiedId === `pw-${pw.id}`
+                              ? t('common.copied')
+                              : t('admin.copyPassword')}
+                          </button>
+                        )}
+                        {isActive && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`pwurl-${pw.id}`, pw.videoUrl)}
+                            className="rounded border px-2 py-1 hover:bg-[var(--surface-hover)]"
+                          >
+                            {copiedId === `pwurl-${pw.id}`
+                              ? t('common.copied')
+                              : t('admin.copyLink')}
+                          </button>
+                        )}
+                        {isActive && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiRequest(`/api/admin/video-passwords/${pw.id}`, {
+                                method: 'DELETE',
+                              });
+                              await loadAll();
+                            }}
+                            className="rounded border border-amber-500/35 px-2 py-1 text-amber-400 hover:bg-amber-500/10"
+                          >
+                            {t('admin.revoke')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm(t('common.confirmDelete'))) return;
+                            await apiRequest(`/api/admin/video-passwords/${pw.id}?permanent=1`, {
+                              method: 'DELETE',
+                            });
+                            await loadAll();
+                          }}
+                          title={t('common.delete')}
+                          className="rounded border border-red-500/30 p-1 text-red-400 hover:bg-red-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {videoPasswords.length === 0 && (
+                  <p className="text-xs text-[var(--muted)]">{t('admin.passwordsEmptyList')}</p>
+                )}
+              </div>
+            </section>
+          </div>
+        );
+      })()}
 
       {/* TAB: API KEYS */}
       {tab === 'keys' && (

@@ -148,6 +148,7 @@ export const videos = sqliteTable(
     allowComments: integer('allow_comments', { mode: 'boolean' }).notNull().default(true),
     allowEmbed: integer('allow_embed', { mode: 'boolean' }).notNull().default(true),
     allowDownload: integer('allow_download', { mode: 'boolean' }).notNull().default(false),
+    passwordProtected: integer('password_protected', { mode: 'boolean' }).notNull().default(false),
     downloadKey: text('download_key'),
     downloadSizeBytes: integer('download_size_bytes'),
     mediaVersion: integer('media_version').notNull().default(1),
@@ -298,6 +299,31 @@ export const shareLinks = sqliteTable(
   (table) => [
     uniqueIndex('idx_share_links_token').on(table.token),
     index('idx_share_links_target').on(table.targetType, table.targetId),
+  ],
+);
+
+export const videoPasswords = sqliteTable(
+  'video_passwords',
+  {
+    id: text('id').primaryKey(),
+    videoId: text('video_id')
+      .notNull()
+      .references(() => videos.id, { onDelete: 'cascade' }),
+    label: text('label').notNull().default(''),
+    passwordHash: text('password_hash').notNull(),
+    passwordEncrypted: text('password_encrypted'),
+    viewsCount: integer('views_count').notNull().default(0),
+    lastUsedAt: integer('last_used_at'),
+    expiresAt: integer('expires_at'),
+    revokedAt: integer('revoked_at'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_video_passwords_video').on(table.videoId),
+    index('idx_video_passwords_hash').on(table.videoId, table.passwordHash),
   ],
 );
 

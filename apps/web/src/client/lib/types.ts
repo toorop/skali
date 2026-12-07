@@ -45,6 +45,7 @@ export interface VideoSummary {
   allowComments: boolean;
   allowEmbed: boolean;
   allowDownload: boolean;
+  passwordProtected?: boolean;
   viewsCount: number;
   thumbnailUrl: string | null;
   tags: string[];
@@ -61,6 +62,7 @@ export interface VideoChapter {
 export interface VideoDetail extends VideoSummary {
   selectedThumbnailKey?: string | null;
   hasStandardDownload?: boolean;
+  passwordRequired?: boolean;
   autoThumbnails?: Array<{ key: string; url: string }>;
   chapters: VideoChapter[];
   tagItems: Array<{ id: string; name: string; slug: string }>;
@@ -126,9 +128,26 @@ export interface ShareLinkItem {
   label: string;
   targetType: 'video' | 'collection';
   targetId: string;
+  targetTitle?: string | null;
+  targetPath?: string | null;
   expiresAt: number | null;
   revokedAt: number | null;
   viewsCount: number;
+  createdAt: number;
+}
+
+export interface VideoPasswordItem {
+  id: string;
+  videoId: string;
+  videoTitle: string | null;
+  videoUrl: string;
+  passwordProtected: boolean;
+  label: string;
+  password: string | null;
+  viewsCount: number;
+  lastUsedAt: number | null;
+  expiresAt: number | null;
+  revokedAt: number | null;
   createdAt: number;
 }
 

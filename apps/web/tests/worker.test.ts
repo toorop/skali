@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import initialMigrationSql from '../migrations/0001_initial.sql?raw';
 import viewsMigrationSql from '../migrations/0002_video_views.sql?raw';
 import downloadMigrationSql from '../migrations/0003_video_download.sql?raw';
+import passwordsMigrationSql from '../migrations/0004_video_passwords.sql?raw';
 import { createAuthToken, ensureAdminBootstrap } from '../src/worker/services/auth';
 import { drizzle } from 'drizzle-orm/d1';
 import * as schema from '../src/worker/db/schema';
@@ -11,7 +12,12 @@ import type { Env } from '../src/worker/env';
 const testEnv = env as unknown as Env;
 
 async function applyMigrations() {
-  for (const sql of [initialMigrationSql, viewsMigrationSql, downloadMigrationSql]) {
+  for (const sql of [
+    initialMigrationSql,
+    viewsMigrationSql,
+    downloadMigrationSql,
+    passwordsMigrationSql,
+  ]) {
     const withoutComments = sql
       .split(/\r?\n/)
       .filter((line) => !line.trim().startsWith('--'))
@@ -940,5 +946,264 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
       headers: { Cookie: adminCookie },
     });
     expect(await testEnv.MEDIA_BUCKET.head(`videos/${mp4Id}/download/video.mp4`)).toBeNull();
+  });
+
+  it('supports named video passwords with per-password view counts, share-link video views, inactive purge, and stream health probe', async () => {
+    const initRes = await SELF.fetch('http://localhost/api/uploads/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        title: 'Festival Screener Film',
+        description: 'Confidential screener synopsis',
+        durationSec: 180,
+        width: 1920,
+        height: 1080,
+        fps: 24,
+        files: [
+          { path: 'hls/master.m3u8', contentType: 'application/vnd.apple.mpegurl' },
+          { path: 'hls/1080p/playlist.m3u8', contentType: 'application/vnd.apple.mpegurl' },
+          { path: 'hls/1080p/seg_00001.m4s', contentType: 'video/iso.segment' },
+        ],
+      }),
+    });
+    expect(initRes.status).toBe(201);
+    const {
+      data: { videoId },
+    } = (await initRes.json()) as { data: { videoId: string } };
+
+    const masterM3u8 =
+      '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\n1080p/playlist.m3u8\n';
+    const mediaM3u8 = '#EXTM3U\n#EXTINF:4.0,\nseg_00001.m4s\n#EXT-X-ENDLIST\n';
+    const fmp4Bytes = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x73, 0x74, 0x79, 0x70, 0x6d, 0x73, 0x64, 0x68, 0x00, 0x00, 0x00,
+      0x00, 0x6d, 0x73, 0x64, 0x68, 0x6d, 0x73, 0x69, 0x78,
+    ]);
+
+    await testEnv.MEDIA_BUCKET.put(`videos/${videoId}/hls/master.m3u8`, masterM3u8);
+    await testEnv.MEDIA_BUCKET.put(`videos/${videoId}/hls/1080p/playlist.m3u8`, mediaM3u8);
+    await testEnv.MEDIA_BUCKET.put(`videos/${videoId}/hls/1080p/seg_00001.m4s`, fmp4Bytes, {
+      httpMetadata: { contentType: 'video/iso.segment' },
+    });
+
+    await SELF.fetch(`http://localhost/api/uploads/${videoId}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({}),
+    });
+
+    // Set video as password-protected (stored fail-closed as visibility='private', passwordProtected=true)
+    const patchRes = await SELF.fetch(`http://localhost/api/admin/videos/${videoId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ visibility: 'private', passwordProtected: true, allowEmbed: true }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    // Must remain hidden from public catalog
+    const pubList = (await (await SELF.fetch('http://localhost/api/videos')).json()) as {
+      data: { videos: Array<{ id: string }> };
+    };
+    expect(pubList.data.videos.some((v) => v.id === videoId)).toBe(false);
+
+    // Anonymous GET returns passwordRequired gate without leaking description
+    const gated = (await (await SELF.fetch(`http://localhost/api/videos/${videoId}`)).json()) as {
+      data: { video: { passwordRequired?: boolean; description: string } };
+    };
+    expect(gated.data.video.passwordRequired).toBe(true);
+    expect(gated.data.video.description).toBe('');
+
+    const gatedPlay = await SELF.fetch(`http://localhost/api/videos/${videoId}/playback`, {
+      method: 'POST',
+    });
+    expect(gatedPlay.status).toBe(403);
+
+    // Admin creates 2 named passwords (e.g. two film festivals)
+    const pw1Res = await SELF.fetch('http://localhost/api/admin/video-passwords', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        videoId,
+        label: 'Jury Clermont',
+        password: 'clermont2026',
+        expiresInDays: 30,
+      }),
+    });
+    expect(pw1Res.status).toBe(201);
+    const {
+      data: { videoPassword: pw1 },
+    } = (await pw1Res.json()) as { data: { videoPassword: { id: string; password: string } } };
+    expect(pw1.password).toBe('clermont2026');
+
+    // Duplicate active password on same video is rejected with 409
+    const dupRes = await SELF.fetch('http://localhost/api/admin/video-passwords', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ videoId, label: 'Dup', password: 'clermont2026' }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    const pw2Res = await SELF.fetch('http://localhost/api/admin/video-passwords', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ videoId, label: 'Jury Annecy', password: 'annecy2026' }),
+    });
+    expect(pw2Res.status).toBe(201);
+    const {
+      data: { videoPassword: pw2 },
+    } = (await pw2Res.json()) as { data: { videoPassword: { id: string } } };
+
+    // Wrong password returns 403
+    const badUnlock = await SELF.fetch(`http://localhost/api/videos/${videoId}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong' }),
+    });
+    expect(badUnlock.status).toBe(403);
+
+    // Valid password returns stateless unlock token with ZERO cookies
+    const okUnlock = await SELF.fetch(`http://localhost/api/videos/${videoId}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'clermont2026' }),
+    });
+    expect(okUnlock.status).toBe(200);
+    expect(okUnlock.headers.get('set-cookie')).toBeNull();
+    const {
+      data: { unlockToken },
+    } = (await okUnlock.json()) as { data: { unlockToken: string } };
+
+    // Unlocked viewer gets full metadata, playback, and counts a view attributed to Jury Clermont
+    const unlockedDetail = (await (
+      await SELF.fetch(`http://localhost/api/videos/${videoId}`, {
+        headers: { 'X-Skali-Unlock': unlockToken },
+      })
+    ).json()) as { data: { video: { description: string; passwordRequired?: boolean } } };
+    expect(unlockedDetail.data.video.passwordRequired).toBeUndefined();
+    expect(unlockedDetail.data.video.description).toBe('Confidential screener synopsis');
+
+    const unlockedPlay = await SELF.fetch(`http://localhost/api/videos/${videoId}/playback`, {
+      method: 'POST',
+      headers: { 'X-Skali-Unlock': unlockToken },
+    });
+    expect(unlockedPlay.status).toBe(200);
+
+    const viewRes = await SELF.fetch(`http://localhost/api/videos/${videoId}/view`, {
+      method: 'POST',
+      headers: { 'X-Skali-Unlock': unlockToken, 'User-Agent': 'FestivalBrowser/1.0' },
+    });
+    expect(viewRes.status).toBe(200);
+
+    const pwList = (await (
+      await SELF.fetch(`http://localhost/api/admin/video-passwords?videoId=${videoId}`, {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as {
+      data: {
+        passwords: Array<{
+          id: string;
+          label: string;
+          password: string | null;
+          viewsCount: number;
+          lastUsedAt: number | null;
+        }>;
+      };
+    };
+    const clermontRow = pwList.data.passwords.find((p) => p.id === pw1.id)!;
+    const annecyRow = pwList.data.passwords.find((p) => p.id === pw2.id)!;
+    expect(clermontRow.password).toBe('clermont2026');
+    expect(clermontRow.viewsCount).toBe(1);
+    expect(clermontRow.lastUsedAt).not.toBeNull();
+    expect(annecyRow.viewsCount).toBe(0);
+
+    // Revoking Jury Clermont immediately invalidates its unlock token while Annecy still works
+    await SELF.fetch(`http://localhost/api/admin/video-passwords/${pw1.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    const afterRevokePlay = await SELF.fetch(`http://localhost/api/videos/${videoId}/playback`, {
+      method: 'POST',
+      headers: { 'X-Skali-Unlock': unlockToken },
+    });
+    expect(afterRevokePlay.status).toBe(403);
+
+    const annecyUnlock = await SELF.fetch(`http://localhost/api/videos/${videoId}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'annecy2026' }),
+    });
+    expect(annecyUnlock.status).toBe(200);
+
+    // Purge inactive passwords removes only the revoked Clermont password
+    const purgePw = (await (
+      await SELF.fetch('http://localhost/api/admin/video-passwords/inactive', {
+        method: 'DELETE',
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { deletedCount: number } };
+    expect(purgePw.data.deletedCount).toBeGreaterThanOrEqual(1);
+
+    // Video share-link view counting + targetTitle + inactive purge
+    const shareCreate = (await (
+      await SELF.fetch('http://localhost/api/admin/share-links', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ targetType: 'video', targetId: videoId, label: 'Press link' }),
+      })
+    ).json()) as { data: { shareLink: { id: string; token: string } } };
+
+    const shareView = await SELF.fetch(
+      `http://localhost/api/videos/${videoId}/view?share=${shareCreate.data.shareLink.token}`,
+      { method: 'POST', headers: { 'User-Agent': 'PressBrowser/2.0' } },
+    );
+    expect(shareView.status).toBe(200);
+
+    const shareList = (await (
+      await SELF.fetch('http://localhost/api/admin/share-links', {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as {
+      data: { shareLinks: Array<{ id: string; viewsCount: number; targetTitle: string | null }> };
+    };
+    const pressLink = shareList.data.shareLinks.find((l) => l.id === shareCreate.data.shareLink.id)!;
+    expect(pressLink.viewsCount).toBe(1);
+    expect(pressLink.targetTitle).toBe('Festival Screener Film');
+
+    await SELF.fetch(`http://localhost/api/admin/share-links/${pressLink.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    const purgeLinks = (await (
+      await SELF.fetch('http://localhost/api/admin/share-links/inactive', {
+        method: 'DELETE',
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { deletedCount: number } };
+    expect(purgeLinks.data.deletedCount).toBeGreaterThanOrEqual(1);
+
+    // Stream health probe endpoint returns a valid signed HLS segment URL
+    const healthRes = await SELF.fetch('http://localhost/api/admin/stream-health', {
+      headers: { Cookie: adminCookie },
+    });
+    expect(healthRes.status).toBe(200);
+    const healthData = (await healthRes.json()) as {
+      data: { status: string; probeUrl: string | null; segmentPath: string | null };
+    };
+    expect(healthData.data.status).toBe('ready');
+    expect(healthData.data.probeUrl).toContain(`/media/${videoId}/`);
+    expect(healthData.data.segmentPath).toBe('hls/1080p/seg_00001.m4s');
+
+    const probeSeg = await SELF.fetch(`http://localhost${healthData.data.probeUrl}`, {
+      headers: { Range: 'bytes=0-15' },
+    });
+    expect(probeSeg.status).toBe(206);
+    expect(probeSeg.headers.get('set-cookie')).toBeNull();
+    const probedBytes = new Uint8Array(await probeSeg.arrayBuffer());
+    expect(String.fromCharCode(...probedBytes.slice(4, 8))).toBe('styp');
+
+    // Cleanup
+    await SELF.fetch(`http://localhost/api/admin/videos/${videoId}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
   });
 });

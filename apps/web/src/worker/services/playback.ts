@@ -7,6 +7,18 @@ const PUBLIC_WINDOW_SEC = 60 * 60 * 6; // 6h aligned bucket -> shared CDN cache 
 const PRIVATE_PLAY_TTL_SEC = 60 * 60 * 4; // 4h
 const PRIVATE_THUMB_TTL_SEC = 60 * 60 * 6; // 6h
 const DOWNLOAD_TTL_SEC = 60 * 60 * 4; // 4h (covers slow connections & watching before clicking download)
+const UNLOCK_TTL_SEC = 60 * 60 * 12; // 12h stateless password unlock token (zero cookies, iframe-safe)
+
+export interface IssuedUnlockToken {
+  token: string;
+  expiresAt: number;
+}
+
+export interface VerifiedUnlockToken {
+  passwordId: string;
+  mediaVersion: number;
+  expiresAt: number;
+}
 
 export interface IssuedMediaToken {
   token: string;
@@ -154,4 +166,49 @@ export function buildMediaUrl(videoId: string, token: string, relativePath: stri
 
 export function buildDownloadUrl(videoId: string, token: string, filename: string): string {
   return `/media/${encodeURIComponent(videoId)}/${encodeURIComponent(token)}/download/${encodeURIComponent(filename)}`;
+}
+
+/**
+ * Issues a stateless HMAC-SHA256 unlock token for a password-protected video.
+ * Stored client-side in sessionStorage (zero cookies) so cross-site `<iframe>` embeds
+ * work reliably even when third-party cookies are blocked.
+ */
+export async function issueUnlockToken(
+  secret: string,
+  videoId: string,
+  passwordId: string,
+  mediaVersion: number,
+  ttlSec = UNLOCK_TTL_SEC,
+): Promise<IssuedUnlockToken> {
+  const expiresAt = nowSec() + ttlSec;
+  const payload = `u1.${mediaVersion}.${passwordId}.${expiresAt}`;
+  const sig = await hmacSha256Base64Url(secret, `${videoId}|${payload}`);
+  return {
+    token: `${payload}.${sig}`,
+    expiresAt,
+  };
+}
+
+export async function verifyUnlockToken(
+  secret: string,
+  videoId: string,
+  token: string | undefined | null,
+): Promise<VerifiedUnlockToken | null> {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 5 || parts[0] !== 'u1') return null;
+  const [, verPart, passwordId, expPart, sigPart] = parts;
+  if (!verPart || !passwordId || !expPart || !sigPart) return null;
+
+  const mediaVersion = Number.parseInt(verPart, 10);
+  if (!Number.isFinite(mediaVersion) || mediaVersion < 1) return null;
+
+  const expiresAt = Number.parseInt(expPart, 10);
+  if (!Number.isFinite(expiresAt) || expiresAt <= nowSec()) return null;
+
+  const payload = `u1.${verPart}.${passwordId}.${expPart}`;
+  const valid = await verifyHmacSha256Base64Url(secret, `${videoId}|${payload}`, sigPart);
+  if (!valid) return null;
+
+  return { passwordId, mediaVersion, expiresAt };
 }

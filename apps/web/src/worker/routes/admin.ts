@@ -1,20 +1,99 @@
 import { zValidator } from '@hono/zod-validator';
-import { asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { deleteVideoFts, syncVideoFts } from '../db/fts';
 import * as schema from '../db/schema';
 import type { AppBindings } from '../env';
-import { nowSec, randomId, randomTokenHex, slugify } from '../lib/crypto';
+import {
+  decryptSecretText,
+  encryptSecretText,
+  hashVideoPassword,
+  nowSec,
+  randomId,
+  randomTokenHex,
+  slugify,
+} from '../lib/crypto';
 import { requireAdmin } from '../middleware/guards';
 import { createApiKey, createAuthToken, normalizeEmail } from '../services/auth';
 import { type EmailSendResult, sendMagicLinkEmail } from '../services/email';
-import { STANDARD_DOWNLOAD_REL_PATH } from '../services/download';
+import { resolveHlsProbeSegment, STANDARD_DOWNLOAD_REL_PATH } from '../services/download';
 import { buildMediaUrl, issueMediaToken } from '../services/playback';
 import { buildR2Key, deleteAllR2VideoObjects } from '../services/r2-sign';
 
 export const adminRoutes = new Hono<AppBindings>();
 adminRoutes.use('*', requireAdmin);
+
+// ---------------------------------------------------------------------------
+// Stream health probe target (detects Cloudflare CDN HTML restriction pages)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/stream-health', async (c) => {
+  const db = c.get('db');
+  const secret = c.env.PLAYBACK_HMAC_SECRET;
+  if (!secret) {
+    return c.json({ error: { code: 'SERVER_ERROR', message: 'Signing secret not configured' } }, 500);
+  }
+
+  // Prefer a public ready video so the probe exercises the exact public edge cache path;
+  // fall back to any ready video when the instance only hosts private/restricted content.
+  const readyVideos = await db
+    .select({
+      id: schema.videos.id,
+      title: schema.videos.title,
+      visibility: schema.videos.visibility,
+      hlsMasterKey: schema.videos.hlsMasterKey,
+      mediaVersion: schema.videos.mediaVersion,
+    })
+    .from(schema.videos)
+    .where(eq(schema.videos.uploadStatus, 'ready'))
+    .orderBy(desc(schema.videos.createdAt))
+    .limit(20)
+    .all();
+
+  const sorted = [
+    ...readyVideos.filter((v) => v.visibility === 'public' && v.hlsMasterKey),
+    ...readyVideos.filter((v) => v.visibility !== 'public' && v.hlsMasterKey),
+  ];
+
+  for (const video of sorted) {
+    const masterRel = video.hlsMasterKey
+      ? video.hlsMasterKey.replace(/^videos\/[^/]+\//, '')
+      : 'hls/master.m3u8';
+    const segment = await resolveHlsProbeSegment(c.env.MEDIA_BUCKET, video.id, masterRel);
+    if (!segment) continue;
+
+    const issued = await issueMediaToken(
+      secret,
+      video.id,
+      video.mediaVersion,
+      video.visibility === 'public',
+      'play',
+    );
+    const probeUrl = buildMediaUrl(video.id, issued.token, segment.segmentPath);
+    return c.json({
+      data: {
+        status: 'ready',
+        videoId: video.id,
+        videoTitle: video.title,
+        segmentPath: segment.segmentPath,
+        probeUrl,
+        expectedBytes: segment.sizeBytes,
+      },
+    });
+  }
+
+  return c.json({
+    data: {
+      status: 'no_videos',
+      videoId: null,
+      videoTitle: null,
+      segmentPath: null,
+      probeUrl: null,
+      expectedBytes: null,
+    },
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Videos management
@@ -111,6 +190,7 @@ const patchVideoSchema = z.object({
   allowComments: z.boolean().optional(),
   allowEmbed: z.boolean().optional(),
   allowDownload: z.boolean().optional(),
+  passwordProtected: z.boolean().optional(),
   tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
   chapters: z
     .array(
@@ -145,11 +225,20 @@ adminRoutes.patch('/videos/:id', zValidator('json', patchVideoSchema), async (c)
   }
 
   const now = nowSec();
-  // Bump mediaVersion whenever visibility leaves 'public' to bust cached public URLs cleanly
+  const nextVisibility = input.visibility ?? existing.visibility;
+  const nextPasswordProtected =
+    input.passwordProtected !== undefined
+      ? input.passwordProtected
+      : nextVisibility === 'private'
+        ? existing.passwordProtected
+        : false;
+
+  // Bump mediaVersion whenever visibility leaves 'public' or password protection is disabled
   const leavingPublic =
     existing.visibility === 'public' &&
     input.visibility !== undefined &&
     input.visibility !== 'public';
+  const leavingPassword = existing.passwordProtected && !nextPasswordProtected;
 
   const becomingPublished =
     existing.publishedAt === null &&
@@ -161,7 +250,7 @@ adminRoutes.patch('/videos/:id', zValidator('json', patchVideoSchema), async (c)
     .set({
       title: input.title ?? existing.title,
       description: input.description ?? existing.description,
-      visibility: input.visibility ?? existing.visibility,
+      visibility: nextVisibility,
       recordedAt: input.recordedAt !== undefined ? input.recordedAt : existing.recordedAt,
       selectedThumbnailKey:
         input.selectedThumbnailKey !== undefined
@@ -170,8 +259,9 @@ adminRoutes.patch('/videos/:id', zValidator('json', patchVideoSchema), async (c)
       allowComments: input.allowComments ?? existing.allowComments,
       allowEmbed: input.allowEmbed ?? existing.allowEmbed,
       allowDownload: input.allowDownload ?? existing.allowDownload,
+      passwordProtected: nextPasswordProtected,
       publishedAt: becomingPublished ? now : existing.publishedAt,
-      mediaVersion: leavingPublic ? existing.mediaVersion + 1 : existing.mediaVersion,
+      mediaVersion: leavingPublic || leavingPassword ? existing.mediaVersion + 1 : existing.mediaVersion,
       updatedAt: now,
     })
     .where(eq(schema.videos.id, videoId));
@@ -808,19 +898,42 @@ adminRoutes.delete('/users/:id', async (c) => {
 
 adminRoutes.get('/share-links', async (c) => {
   const db = c.get('db');
-  const links = await db
-    .select()
-    .from(schema.shareLinks)
-    .orderBy(desc(schema.shareLinks.createdAt))
-    .all();
+  const [links, videoRows, colRows] = await Promise.all([
+    db.select().from(schema.shareLinks).orderBy(desc(schema.shareLinks.createdAt)).all(),
+    db.select({ id: schema.videos.id, title: schema.videos.title }).from(schema.videos).all(),
+    db
+      .select({
+        id: schema.collections.id,
+        slug: schema.collections.slug,
+        title: schema.collections.title,
+      })
+      .from(schema.collections)
+      .all(),
+  ]);
+  const videoTitleById = new Map(videoRows.map((v) => [v.id, v.title]));
+  const colById = new Map(colRows.map((col) => [col.id, col]));
   const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
 
   return c.json({
     data: {
-      shareLinks: links.map((l) => ({
-        ...l,
-        url: `${origin}/s/${l.token}`,
-      })),
+      shareLinks: links.map((l) => {
+        const targetTitle =
+          l.targetType === 'video'
+            ? (videoTitleById.get(l.targetId) ?? null)
+            : (colById.get(l.targetId)?.title ?? null);
+        const targetPath =
+          l.targetType === 'video'
+            ? `/v/${l.targetId}`
+            : colById.get(l.targetId)?.slug
+              ? `/c/${colById.get(l.targetId)!.slug}`
+              : null;
+        return {
+          ...l,
+          url: `${origin}/s/${l.token}`,
+          targetTitle,
+          targetPath,
+        };
+      }),
     },
   });
 });
@@ -876,13 +989,224 @@ adminRoutes.post('/share-links', zValidator('json', createShareLinkSchema), asyn
   );
 });
 
+adminRoutes.delete('/share-links/inactive', async (c) => {
+  const now = nowSec();
+  const res = await c.env.DB.prepare(
+    'DELETE FROM share_links WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?)',
+  )
+    .bind(now)
+    .run();
+  return c.json({ data: { ok: true, deletedCount: res.meta?.changes ?? 0 } });
+});
+
 adminRoutes.delete('/share-links/:id', async (c) => {
   const linkId = c.req.param('id');
-  await c
-    .get('db')
-    .update(schema.shareLinks)
-    .set({ revokedAt: nowSec() })
-    .where(eq(schema.shareLinks.id, linkId));
+  const permanent = c.req.query('permanent') === '1' || c.req.query('permanent') === 'true';
+  if (permanent) {
+    await c.get('db').delete(schema.shareLinks).where(eq(schema.shareLinks.id, linkId));
+  } else {
+    await c
+      .get('db')
+      .update(schema.shareLinks)
+      .set({ revokedAt: nowSec() })
+      .where(eq(schema.shareLinks.id, linkId));
+  }
+  return c.json({ data: { ok: true } });
+});
+
+// ---------------------------------------------------------------------------
+// Video passwords (multiple named viewing passcodes per video, e.g. festivals)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/video-passwords', async (c) => {
+  const db = c.get('db');
+  const videoIdFilter = c.req.query('videoId')?.trim();
+  const secret = c.env.PLAYBACK_HMAC_SECRET;
+
+  const [rows, videoRows] = await Promise.all([
+    videoIdFilter
+      ? db
+          .select()
+          .from(schema.videoPasswords)
+          .where(eq(schema.videoPasswords.videoId, videoIdFilter))
+          .orderBy(desc(schema.videoPasswords.createdAt))
+          .all()
+      : db
+          .select()
+          .from(schema.videoPasswords)
+          .orderBy(desc(schema.videoPasswords.createdAt))
+          .all(),
+    db
+      .select({
+        id: schema.videos.id,
+        title: schema.videos.title,
+        visibility: schema.videos.visibility,
+        passwordProtected: schema.videos.passwordProtected,
+      })
+      .from(schema.videos)
+      .all(),
+  ]);
+
+  const videoById = new Map(videoRows.map((v) => [v.id, v]));
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+
+  const items = await Promise.all(
+    rows.map(async (r) => {
+      const v = videoById.get(r.videoId);
+      const plaintext = secret ? await decryptSecretText(secret, r.passwordEncrypted) : null;
+      return {
+        id: r.id,
+        videoId: r.videoId,
+        videoTitle: v?.title ?? null,
+        videoUrl: `${origin}/v/${r.videoId}`,
+        passwordProtected: Boolean(v?.passwordProtected),
+        label: r.label,
+        password: plaintext,
+        viewsCount: r.viewsCount,
+        lastUsedAt: r.lastUsedAt,
+        expiresAt: r.expiresAt,
+        revokedAt: r.revokedAt,
+        createdAt: r.createdAt,
+      };
+    }),
+  );
+
+  return c.json({ data: { passwords: items } });
+});
+
+const createVideoPasswordSchema = z.object({
+  videoId: z.string().min(1).max(40),
+  password: z.string().trim().min(1).max(200),
+  label: z.string().trim().max(120).optional().default(''),
+  expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+  enableProtection: z.boolean().optional().default(false),
+});
+
+adminRoutes.post(
+  '/video-passwords',
+  zValidator('json', createVideoPasswordSchema),
+  async (c) => {
+    const input = c.req.valid('json');
+    const db = c.get('db');
+    const admin = c.get('user')!;
+    const secret = c.env.PLAYBACK_HMAC_SECRET;
+    if (!secret) {
+      return c.json({ error: { code: 'SERVER_ERROR', message: 'Signing secret not configured' } }, 500);
+    }
+
+    const video = await db
+      .select()
+      .from(schema.videos)
+      .where(eq(schema.videos.id, input.videoId))
+      .get();
+    if (!video) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+    }
+
+    const passwordHash = await hashVideoPassword(secret, video.id, input.password);
+    const now = nowSec();
+    const existingActive = await db
+      .select({ id: schema.videoPasswords.id, expiresAt: schema.videoPasswords.expiresAt })
+      .from(schema.videoPasswords)
+      .where(
+        and(
+          eq(schema.videoPasswords.videoId, video.id),
+          eq(schema.videoPasswords.passwordHash, passwordHash),
+          isNull(schema.videoPasswords.revokedAt),
+        ),
+      )
+      .all();
+    if (existingActive.some((row) => row.expiresAt === null || row.expiresAt > now)) {
+      return c.json(
+        {
+          error: {
+            code: 'DUPLICATE_PASSWORD',
+            message: 'This password is already active for this video',
+          },
+        },
+        409,
+      );
+    }
+
+    const passwordEncrypted = await encryptSecretText(secret, input.password);
+    const id = randomId(16);
+    const expiresAt = input.expiresInDays ? now + input.expiresInDays * 86400 : null;
+
+    await db.insert(schema.videoPasswords).values({
+      id,
+      videoId: video.id,
+      label: input.label,
+      passwordHash,
+      passwordEncrypted,
+      viewsCount: 0,
+      lastUsedAt: null,
+      expiresAt,
+      revokedAt: null,
+      createdBy: admin.id,
+      createdAt: now,
+    });
+
+    if (input.enableProtection && (!video.passwordProtected || video.visibility !== 'private')) {
+      const leavingPublic = video.visibility === 'public';
+      await db
+        .update(schema.videos)
+        .set({
+          visibility: 'private',
+          passwordProtected: true,
+          publishedAt: video.publishedAt ?? now,
+          mediaVersion: leavingPublic ? video.mediaVersion + 1 : video.mediaVersion,
+          updatedAt: now,
+        })
+        .where(eq(schema.videos.id, video.id));
+    }
+
+    const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/+$/, '');
+    return c.json(
+      {
+        data: {
+          videoPassword: {
+            id,
+            videoId: video.id,
+            videoTitle: video.title,
+            videoUrl: `${origin}/v/${video.id}`,
+            passwordProtected: input.enableProtection ? true : Boolean(video.passwordProtected),
+            label: input.label,
+            password: input.password,
+            viewsCount: 0,
+            lastUsedAt: null,
+            expiresAt,
+            revokedAt: null,
+            createdAt: now,
+          },
+        },
+      },
+      201,
+    );
+  },
+);
+
+adminRoutes.delete('/video-passwords/inactive', async (c) => {
+  const now = nowSec();
+  const res = await c.env.DB.prepare(
+    'DELETE FROM video_passwords WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?)',
+  )
+    .bind(now)
+    .run();
+  return c.json({ data: { ok: true, deletedCount: res.meta?.changes ?? 0 } });
+});
+
+adminRoutes.delete('/video-passwords/:id', async (c) => {
+  const pwId = c.req.param('id');
+  const permanent = c.req.query('permanent') === '1' || c.req.query('permanent') === 'true';
+  if (permanent) {
+    await c.get('db').delete(schema.videoPasswords).where(eq(schema.videoPasswords.id, pwId));
+  } else {
+    await c
+      .get('db')
+      .update(schema.videoPasswords)
+      .set({ revokedAt: nowSec() })
+      .where(eq(schema.videoPasswords.id, pwId));
+  }
   return c.json({ data: { ok: true } });
 });
 

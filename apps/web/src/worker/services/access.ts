@@ -3,11 +3,49 @@ import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import * as schema from '../db/schema';
 import type { AuthUser } from '../env';
 import { nowSec } from '../lib/crypto';
+import { verifyUnlockToken } from './playback';
 
 export interface ShareContext {
   linkId: string;
   targetType: 'video' | 'collection';
   targetId: string;
+}
+
+export interface UnlockContext {
+  passwordId: string;
+}
+
+export async function resolveVideoUnlock(
+  db: DrizzleD1Database<typeof schema>,
+  secret: string | undefined,
+  video: Pick<typeof schema.videos.$inferSelect, 'id' | 'mediaVersion' | 'passwordProtected' | 'uploadStatus' | 'visibility'>,
+  rawToken: string | undefined | null,
+): Promise<UnlockContext | null> {
+  if (!secret || !rawToken || !video.passwordProtected) return null;
+  if (video.uploadStatus !== 'ready' || video.visibility === 'draft') return null;
+
+  const verified = await verifyUnlockToken(secret, video.id, rawToken);
+  if (!verified || verified.mediaVersion !== video.mediaVersion) return null;
+
+  const row = await db
+    .select({
+      id: schema.videoPasswords.id,
+      expiresAt: schema.videoPasswords.expiresAt,
+      revokedAt: schema.videoPasswords.revokedAt,
+    })
+    .from(schema.videoPasswords)
+    .where(
+      and(
+        eq(schema.videoPasswords.id, verified.passwordId),
+        eq(schema.videoPasswords.videoId, video.id),
+      ),
+    )
+    .get();
+
+  if (!row || row.revokedAt !== null) return null;
+  if (row.expiresAt !== null && row.expiresAt <= nowSec()) return null;
+
+  return { passwordId: row.id };
 }
 
 export async function resolveShareLink(
@@ -53,6 +91,7 @@ export async function canViewVideoMetadata(
   user: AuthUser | null,
   video: typeof schema.videos.$inferSelect,
   shareCtx: ShareContext | null = null,
+  unlockCtx: UnlockContext | null = null,
 ): Promise<boolean> {
   if (user && (user.role === 'admin' || user.id === video.ownerId)) {
     return true;
@@ -64,6 +103,10 @@ export async function canViewVideoMetadata(
   }
 
   if (video.visibility === 'public') {
+    return true;
+  }
+
+  if (video.passwordProtected && unlockCtx) {
     return true;
   }
 
@@ -175,11 +218,12 @@ export async function canPlayVideo(
   user: AuthUser | null,
   video: typeof schema.videos.$inferSelect,
   shareCtx: ShareContext | null = null,
+  unlockCtx: UnlockContext | null = null,
 ): Promise<boolean> {
   if (video.uploadStatus !== 'ready' || !video.hlsMasterKey) {
     return false;
   }
-  return canViewVideoMetadata(db, user, video, shareCtx);
+  return canViewVideoMetadata(db, user, video, shareCtx, unlockCtx);
 }
 
 /**
@@ -205,11 +249,12 @@ export async function canDownloadVideo(
   user: AuthUser | null,
   video: typeof schema.videos.$inferSelect,
   shareCtx: ShareContext | null = null,
+  unlockCtx: UnlockContext | null = null,
 ): Promise<boolean> {
   if (!isDownloadAllowedForActor(user, video)) {
     return false;
   }
-  return canPlayVideo(db, user, video, shareCtx);
+  return canPlayVideo(db, user, video, shareCtx, unlockCtx);
 }
 
 /**
