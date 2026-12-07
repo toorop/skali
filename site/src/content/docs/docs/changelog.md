@@ -3,7 +3,7 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
-## Unreleased
+## v0.9.7 Public Beta (December 2026)
 
 - **HLS player mobile controls &amp; faster 4K ABR**:
   - Fixed controls staying visible on mobile / touch fullscreen by running the auto-hide timer reliably on playback state changes, fullscreen transitions, and settings menu toggles; tapping the video on touch devices now toggles controls with a centered Play/Pause button while desktop click behavior stays unchanged.
