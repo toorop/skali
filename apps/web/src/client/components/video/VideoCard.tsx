@@ -177,7 +177,7 @@ export function VideoCard({ video, shareToken }: VideoCardProps) {
       to={href}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      className="group block"
+      className="skali-card-cv group block"
     >
       <div className="relative aspect-video w-full overflow-hidden rounded-lg border bg-[var(--surface)]">
         {video.thumbnailUrl ? (
@@ -185,6 +185,7 @@ export function VideoCard({ video, shareToken }: VideoCardProps) {
             src={video.thumbnailUrl}
             alt={video.title}
             loading="lazy"
+            decoding="async"
             className={`h-full w-full object-cover transition duration-300 ${
               previewReady ? 'scale-100' : 'group-hover:scale-[1.02]'
             }`}

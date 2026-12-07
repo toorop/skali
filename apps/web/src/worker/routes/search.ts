@@ -14,11 +14,15 @@ searchRoutes.get('/', async (c) => {
     return c.json({ data: { videos: [], total: 0 } });
   }
 
+  const limit = Math.min(Math.max(Number.parseInt(c.req.query('limit') || '48', 10) || 48, 1), 100);
+  const offset = Math.max(Number.parseInt(c.req.query('offset') || '0', 10) || 0, 0);
+
   const db = c.get('db');
   const user = c.get('user');
 
+  const ftsLimit = Math.min(500, Math.max(100, offset + limit + 100));
   const [ftsIds, accessibleIds] = await Promise.all([
-    searchVideoIdsFts(c.env.DB, q, 100),
+    searchVideoIdsFts(c.env.DB, q, ftsLimit),
     getAccessibleVideoIds(c.env.DB, user),
   ]);
 
@@ -44,15 +48,18 @@ searchRoutes.get('/', async (c) => {
         Boolean(v && (user?.role === 'admin' || (v.uploadStatus === 'ready' && v.visibility !== 'draft'))),
     );
 
-  if (ordered.length === 0) {
-    return c.json({ data: { videos: [], total: 0 } });
+  const total = ordered.length;
+  const page = ordered.slice(offset, offset + limit);
+
+  if (page.length === 0) {
+    return c.json({ data: { videos: [], total } });
   }
 
   const tagRows = await db
     .select({ videoId: schema.videoTags.videoId, name: schema.tags.name })
     .from(schema.videoTags)
     .innerJoin(schema.tags, eq(schema.tags.id, schema.videoTags.tagId))
-    .where(inArray(schema.videoTags.videoId, ordered.map((v) => v.id)))
+    .where(inArray(schema.videoTags.videoId, page.map((v) => v.id)))
     .all();
 
   const tagMap = new Map<string, string[]>();
@@ -63,8 +70,8 @@ searchRoutes.get('/', async (c) => {
   }
 
   const summaries = await Promise.all(
-    ordered.map((v) => formatVideoSummary(v, c.env.PLAYBACK_HMAC_SECRET, tagMap.get(v.id) ?? [])),
+    page.map((v) => formatVideoSummary(v, c.env.PLAYBACK_HMAC_SECRET, tagMap.get(v.id) ?? [])),
   );
 
-  return c.json({ data: { videos: summaries, total: summaries.length } });
+  return c.json({ data: { videos: summaries, total } });
 });

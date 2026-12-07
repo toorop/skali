@@ -2,6 +2,10 @@ import {
   ArrowUpCircle,
   Bug,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Copy,
   Film,
   Folder,
@@ -41,6 +45,22 @@ import type {
 
 type AdminTab = 'videos' | 'collections' | 'users' | 'shares' | 'keys' | 'settings';
 type VisibilityFilter = 'all' | 'draft' | 'public' | 'restricted' | 'private';
+
+const ADMIN_PAGE_SIZE_OPTIONS = [15, 30, 50, 100] as const;
+const ADMIN_PAGE_SIZE_STORAGE_KEY = 'skali:admin_videos_page_size';
+
+function readStoredAdminPageSize(): number {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    if ((ADMIN_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore localStorage restrictions
+  }
+  return 30;
+}
 
 function normalizeForFilter(input: string): string {
   return input
@@ -91,6 +111,8 @@ export function AdminPage() {
 
   const [tab, setTab] = useState<AdminTab>('videos');
   const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('all');
+  const [videoPage, setVideoPage] = useState(1);
+  const [videoPageSize, setVideoPageSize] = useState<number>(() => readStoredAdminPageSize());
   const [editingVideoId, setEditingVideoId] = useState<string | null>(
     searchParams.get('video'),
   );
@@ -212,6 +234,32 @@ export function AdminPage() {
     const totalBytes = videos.reduce((acc, v) => acc + (v.sizeBytes && v.sizeBytes > 0 ? v.sizeBytes : 0), 0);
     return estimateR2StorageCost(totalBytes);
   }, [videos]);
+
+  const totalVideoPages = Math.max(1, Math.ceil(filteredVideos.length / videoPageSize));
+  const clampedVideoPage = Math.min(videoPage, totalVideoPages);
+  const paginatedVideos = useMemo(() => {
+    const start = (clampedVideoPage - 1) * videoPageSize;
+    return filteredVideos.slice(start, start + videoPageSize);
+  }, [filteredVideos, clampedVideoPage, videoPageSize]);
+
+  useEffect(() => {
+    setVideoPage(1);
+  }, [adminQuery, visibilityFilter, videoPageSize]);
+
+  useEffect(() => {
+    if (videoPage > totalVideoPages) {
+      setVideoPage(totalVideoPages);
+    }
+  }, [videoPage, totalVideoPages]);
+
+  const handleVideoPageSizeChange = (nextSize: number) => {
+    setVideoPageSize(nextSize);
+    try {
+      window.localStorage.setItem(ADMIN_PAGE_SIZE_STORAGE_KEY, String(nextSize));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const setAdminParam = (key: 'video' | 'q', value: string | null) => {
     const next = new URLSearchParams(searchParams);
@@ -746,7 +794,7 @@ export function AdminPage() {
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {filteredVideos.map((v) => {
+                {paginatedVideos.map((v) => {
                   const isEditing = editingVideoId === v.id;
                   const statusLabel = t(`admin.uploadStatus.${v.uploadStatus}`);
                   return (
@@ -762,7 +810,13 @@ export function AdminPage() {
                         <div className="flex items-center gap-3">
                           <div className="h-10 w-16 shrink-0 overflow-hidden rounded bg-[var(--bg)]">
                             {v.thumbnailUrl && (
-                              <img src={v.thumbnailUrl} alt="" className="h-full w-full object-cover" />
+                              <img
+                                src={v.thumbnailUrl}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                className="h-full w-full object-cover"
+                              />
                             )}
                           </div>
                           <div>
@@ -828,6 +882,78 @@ export function AdminPage() {
                 )}
               </tbody>
             </table>
+
+            {filteredVideos.length > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-4 border-t px-4 py-2.5 text-xs text-[var(--muted)]">
+                <label className="flex items-center gap-2">
+                  <span>{t('admin.rowsPerPage')}</span>
+                  <select
+                    value={videoPageSize}
+                    onChange={(e) => handleVideoPageSizeChange(Number.parseInt(e.target.value, 10))}
+                    className="rounded border bg-[var(--bg)] px-2 py-1 text-xs text-[var(--fg)]"
+                  >
+                    {ADMIN_PAGE_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <span className="tabular-nums">
+                  {t('admin.paginationRange')
+                    .replace('{start}', String((clampedVideoPage - 1) * videoPageSize + 1))
+                    .replace(
+                      '{end}',
+                      String(Math.min(clampedVideoPage * videoPageSize, filteredVideos.length)),
+                    )
+                    .replace('{total}', String(filteredVideos.length))}
+                </span>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setVideoPage(1)}
+                    disabled={clampedVideoPage <= 1}
+                    title={t('admin.pageFirst')}
+                    aria-label={t('admin.pageFirst')}
+                    className="rounded p-1.5 transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ChevronsLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVideoPage((p) => Math.max(1, p - 1))}
+                    disabled={clampedVideoPage <= 1}
+                    title={t('admin.pagePrev')}
+                    aria-label={t('admin.pagePrev')}
+                    className="rounded p-1.5 transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVideoPage((p) => Math.min(totalVideoPages, p + 1))}
+                    disabled={clampedVideoPage >= totalVideoPages}
+                    title={t('admin.pageNext')}
+                    aria-label={t('admin.pageNext')}
+                    className="rounded p-1.5 transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVideoPage(totalVideoPages)}
+                    disabled={clampedVideoPage >= totalVideoPages}
+                    title={t('admin.pageLast')}
+                    aria-label={t('admin.pageLast')}
+                    className="rounded p-1.5 transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)] disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ChevronsRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

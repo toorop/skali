@@ -60,3 +60,9 @@ body,
   background: var(--border);
   border-radius: 4px;
 }
+
+/* Allow browser to skip layout/paint and release GPU layers for offscreen video cards */
+.skali-card-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}

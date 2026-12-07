@@ -38,7 +38,9 @@
     "allCollections": "Toutes les collections",
     "allTags": "Tous les tags",
     "emptyTitle": "Aucune vidéo disponible",
-    "emptyHint": "Connectez-vous pour accéder aux vidéos familiales ou publiez votre première vidéo depuis le client Skali."
+    "emptyHint": "Connectez-vous pour accéder aux vidéos familiales ou publiez votre première vidéo depuis le client Skali.",
+    "loadMore": "Charger plus",
+    "showingCount": "{shown} sur {total}"
   },
   "collections": {
     "searchPlaceholder": "Filtrer les collections…",
@@ -180,7 +182,13 @@
     "updateDownload": "Voir la release",
     "reportBug": "Signaler un bug",
     "searchPlaceholder": "Filtrer les vidéos à modifier (titre, tag…)",
-    "filterAll": "Toutes"
+    "filterAll": "Toutes",
+    "rowsPerPage": "Lignes par page :",
+    "paginationRange": "{start} – {end} sur {total}",
+    "pageFirst": "Première page",
+    "pagePrev": "Page précédente",
+    "pageNext": "Page suivante",
+    "pageLast": "Dernière page"
   },
   "footer": {
     "poweredBy": "Propulsé par Skali",

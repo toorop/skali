@@ -1,10 +1,12 @@
-import { Search, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Loader2, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { VideoCard } from '../components/video/VideoCard';
 import { useI18n } from '../i18n';
 import { apiRequest } from '../lib/api';
 import type { CollectionItem, TagItem, VideoSummary } from '../lib/types';
+
+const PAGE_SIZE = 24;
 
 export function HomePage() {
   const { t } = useI18n();
@@ -16,12 +18,17 @@ export function HomePage() {
   const sort = searchParams.get('sort') || 'recorded_desc';
 
   const [videos, setVideos] = useState<VideoSummary[]>([]);
+  const [total, setTotal] = useState(0);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
   const [tags, setTags] = useState<TagItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [mobileSearch, setMobileSearch] = useState(q);
   const mobileTimerRef = useRef<number | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const requestSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
 
   useEffect(() => {
     setMobileSearch(q);
@@ -68,31 +75,48 @@ export function HomePage() {
     });
   }, []);
 
+  const fetchPage = useCallback(
+    async (offset: number) => {
+      if (q.trim()) {
+        const params = new URLSearchParams();
+        params.set('q', q.trim());
+        params.set('limit', String(PAGE_SIZE));
+        params.set('offset', String(offset));
+        return apiRequest<{ videos: VideoSummary[]; total: number }>(
+          `/api/search?${params.toString()}`,
+        );
+      }
+      const params = new URLSearchParams();
+      if (collection) params.set('collection', collection);
+      if (tag) params.set('tag', tag);
+      if (sort) params.set('sort', sort);
+      params.set('limit', String(PAGE_SIZE));
+      params.set('offset', String(offset));
+      return apiRequest<{ videos: VideoSummary[]; total: number }>(
+        `/api/videos?${params.toString()}`,
+      );
+    },
+    [q, collection, tag, sort],
+  );
+
   useEffect(() => {
-    let cancelled = false;
+    const seq = ++requestSeqRef.current;
+    loadingMoreRef.current = false;
     setLoading(true);
+    setLoadingMore(false);
 
     const run = async () => {
       try {
-        if (q.trim()) {
-          const data = await apiRequest<{ videos: VideoSummary[] }>(
-            `/api/search?q=${encodeURIComponent(q.trim())}`,
-          );
-          if (!cancelled) setVideos(data.videos);
-        } else {
-          const params = new URLSearchParams();
-          if (collection) params.set('collection', collection);
-          if (tag) params.set('tag', tag);
-          if (sort) params.set('sort', sort);
-          const data = await apiRequest<{ videos: VideoSummary[] }>(
-            `/api/videos?${params.toString()}`,
-          );
-          if (!cancelled) setVideos(data.videos);
-        }
+        const data = await fetchPage(0);
+        if (requestSeqRef.current !== seq) return;
+        setVideos(data.videos);
+        setTotal(typeof data.total === 'number' ? data.total : data.videos.length);
       } catch {
-        if (!cancelled) setVideos([]);
+        if (requestSeqRef.current !== seq) return;
+        setVideos([]);
+        setTotal(0);
       } finally {
-        if (!cancelled) {
+        if (requestSeqRef.current === seq) {
           setLoading(false);
           setHasLoadedOnce(true);
         }
@@ -100,10 +124,54 @@ export function HomePage() {
     };
 
     void run();
+  }, [fetchPage]);
+
+  const hasMore = videos.length < total;
+
+  const loadMore = useCallback(async () => {
+    if (loading || loadingMoreRef.current || videos.length >= total) return;
+    const seq = requestSeqRef.current;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const data = await fetchPage(videos.length);
+      if (requestSeqRef.current !== seq) return;
+      setVideos((prev) => {
+        const seen = new Set(prev.map((v) => v.id));
+        const next = data.videos.filter((v) => !seen.has(v.id));
+        return next.length > 0 ? [...prev, ...next] : prev;
+      });
+      if (typeof data.total === 'number') {
+        setTotal(data.total);
+      }
+    } catch {
+      // Keep already-loaded videos visible; user can retry via the fallback button
+    } finally {
+      if (requestSeqRef.current === seq) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [fetchPage, loading, videos.length, total]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMore();
+        }
+      },
+      { rootMargin: '400px 0px' },
+    );
+    observer.observe(el);
     return () => {
-      cancelled = true;
+      observer.disconnect();
     };
-  }, [q, collection, tag, sort]);
+  }, [hasMore, loading, loadMore]);
 
   const updateParam = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -221,15 +289,41 @@ export function HomePage() {
           {!q && <p className="mt-1.5 text-xs text-[var(--muted)]">{t('home.emptyHint')}</p>}
         </div>
       ) : (
-        <div
-          className={`grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 ${
-            loading ? 'opacity-60' : 'opacity-100'
-          }`}
-        >
-          {videos.map((v) => (
-            <VideoCard key={v.id} video={v} />
-          ))}
-        </div>
+        <>
+          <div
+            className={`grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 ${
+              loading ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
+            {videos.map((v) => (
+              <VideoCard key={v.id} video={v} />
+            ))}
+          </div>
+
+          {hasMore && (
+            <div ref={sentinelRef} className="mt-8 flex flex-col items-center gap-2 py-4">
+              {loadingMore ? (
+                <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>{t('common.loading')}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void loadMore()}
+                  className="rounded-md border bg-[var(--surface)] px-4 py-1.5 text-xs font-medium text-[var(--fg)] transition hover:bg-[var(--surface-hover)]"
+                >
+                  {t('home.loadMore')}
+                </button>
+              )}
+              <span className="text-[11px] tabular-nums text-[var(--muted)]">
+                {t('home.showingCount')
+                  .replace('{shown}', String(videos.length))
+                  .replace('{total}', String(total))}
+              </span>
+            </div>
+          )}
+        </>
       )}
     </main>
   );

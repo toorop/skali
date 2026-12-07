@@ -38,7 +38,9 @@
     "allCollections": "All collections",
     "allTags": "All tags",
     "emptyTitle": "No videos available",
-    "emptyHint": "Sign in to view private videos or publish your first video using the Skali desktop client."
+    "emptyHint": "Sign in to view private videos or publish your first video using the Skali desktop client.",
+    "loadMore": "Load more",
+    "showingCount": "{shown} of {total}"
   },
   "collections": {
     "searchPlaceholder": "Filter collections…",
@@ -180,7 +182,13 @@
     "updateDownload": "View release",
     "reportBug": "Report a bug",
     "searchPlaceholder": "Filter videos to edit (title, tag…)",
-    "filterAll": "All"
+    "filterAll": "All",
+    "rowsPerPage": "Rows per page:",
+    "paginationRange": "{start} – {end} of {total}",
+    "pageFirst": "First page",
+    "pagePrev": "Previous page",
+    "pageNext": "Next page",
+    "pageLast": "Last page"
   },
   "footer": {
     "poweredBy": "Powered by Skali",
