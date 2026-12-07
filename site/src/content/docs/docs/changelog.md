@@ -3,7 +3,7 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
-## Unreleased
+## v0.9.8 Public Beta (December 2026)
 
 - **Rate-limit-free update checks (VPN / shared IP safe)**:
   - **Desktop &amp; CLI**: switched `fetch_latest_release()` and `yt-dlp` update checks to resolve the latest tag via the rate-limit-free `github.com/.../releases/latest` redirect + `SHA256SUMS.txt` manifest (falling back to `api.github.com` only if needed), fixing silent `HTTP 403` rate-limit failures behind VPNs, office NATs, or mobile CGNAT.
