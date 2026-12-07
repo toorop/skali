@@ -824,15 +824,33 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
       await SELF.fetch(`http://localhost/api/videos/${mp4Id}`, {
         headers: { Cookie: adminCookie },
       })
-    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    ).json()) as {
+      data: {
+        video: {
+          allowDownload: boolean;
+          hasStandardDownload?: boolean;
+          downloadSizeBytes?: number | null;
+        };
+      };
+    };
     expect(mp4AdminAfter.data.video.allowDownload).toBe(true);
     expect(mp4AdminAfter.data.video.hasStandardDownload).toBe(true);
+    expect(mp4AdminAfter.data.video.downloadSizeBytes).toBe(mp4Payload.length);
 
     const mp4AnonAfter = (await (
       await SELF.fetch(`http://localhost/api/videos/${mp4Id}`)
-    ).json()) as { data: { video: { allowDownload: boolean; hasStandardDownload?: boolean } } };
+    ).json()) as {
+      data: {
+        video: {
+          allowDownload: boolean;
+          hasStandardDownload?: boolean;
+          downloadSizeBytes?: number | null;
+        };
+      };
+    };
     expect(mp4AnonAfter.data.video.allowDownload).toBe(true);
     expect(mp4AnonAfter.data.video.hasStandardDownload).toBeUndefined();
+    expect(mp4AnonAfter.data.video.downloadSizeBytes).toBeUndefined();
 
     const mp4PlayRes = await SELF.fetch(`http://localhost/api/videos/${mp4Id}/playback`, {
       method: 'POST',
@@ -862,6 +880,55 @@ describe('Skali Worker E2E (Auth, Uploads, ACL, HMAC Streaming, FTS5, OG)', () =
     expect(mp4Range.headers.get('content-range')).toBe(`bytes 10-19/${mp4Payload.length}`);
     expect(mp4Range.headers.get('content-length')).toBe('10');
     expect(await mp4Range.text()).toBe('ABCDEFGHIJ');
+
+    // Non-admin cannot delete the MP4
+    const unauthDelMp4 = await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}/download`, {
+      method: 'DELETE',
+    });
+    expect(unauthDelMp4.status).toBe(401);
+
+    // Admin deletes the standalone MP4 to reclaim R2 storage while keeping HLS intact
+    const delMp4Res = await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}/download`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    expect(delMp4Res.status).toBe(200);
+    const delMp4Body = (await delMp4Res.json()) as {
+      data: { ok: boolean; freedBytes: number; sizeBytes: number; allowDownload: boolean };
+    };
+    expect(delMp4Body.data.ok).toBe(true);
+    expect(delMp4Body.data.freedBytes).toBe(mp4Payload.length);
+    expect(delMp4Body.data.allowDownload).toBe(false);
+    expect(await testEnv.MEDIA_BUCKET.head(`videos/${mp4Id}/download/video.mp4`)).toBeNull();
+    // HLS master playlist remains untouched
+    expect(await testEnv.MEDIA_BUCKET.head(`videos/${mp4Id}/hls/master.m3u8`)).not.toBeNull();
+
+    const mp4AdminAfterDel = (await (
+      await SELF.fetch(`http://localhost/api/videos/${mp4Id}`, {
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as {
+      data: {
+        video: {
+          allowDownload: boolean;
+          hasStandardDownload?: boolean;
+          downloadSizeBytes?: number | null;
+        };
+      };
+    };
+    expect(mp4AdminAfterDel.data.video.allowDownload).toBe(false);
+    expect(mp4AdminAfterDel.data.video.hasStandardDownload).toBe(false);
+    expect(mp4AdminAfterDel.data.video.downloadSizeBytes).toBeNull();
+
+    // Idempotent second call frees 0 bytes
+    const delMp4Again = (await (
+      await SELF.fetch(`http://localhost/api/admin/videos/${mp4Id}/download`, {
+        method: 'DELETE',
+        headers: { Cookie: adminCookie },
+      })
+    ).json()) as { data: { ok: boolean; freedBytes: number } };
+    expect(delMp4Again.data.ok).toBe(true);
+    expect(delMp4Again.data.freedBytes).toBe(0);
 
     // Cleanup both videos
     await SELF.fetch(`http://localhost/api/admin/videos/${legacyId}`, {

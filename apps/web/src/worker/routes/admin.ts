@@ -9,8 +9,9 @@ import { nowSec, randomId, randomTokenHex, slugify } from '../lib/crypto';
 import { requireAdmin } from '../middleware/guards';
 import { createApiKey, createAuthToken, normalizeEmail } from '../services/auth';
 import { type EmailSendResult, sendMagicLinkEmail } from '../services/email';
+import { STANDARD_DOWNLOAD_REL_PATH } from '../services/download';
 import { buildMediaUrl, issueMediaToken } from '../services/playback';
-import { deleteAllR2VideoObjects } from '../services/r2-sign';
+import { buildR2Key, deleteAllR2VideoObjects } from '../services/r2-sign';
 
 export const adminRoutes = new Hono<AppBindings>();
 adminRoutes.use('*', requireAdmin);
@@ -325,6 +326,44 @@ adminRoutes.post('/videos/:id/og-card', async (c) => {
     .where(eq(schema.videos.id, videoId));
 
   return c.json({ data: { ogKey: r2Key } });
+});
+
+adminRoutes.delete('/videos/:id/download', async (c) => {
+  const videoId = c.req.param('id');
+  const db = c.get('db');
+  const video = await db.select().from(schema.videos).where(eq(schema.videos.id, videoId)).get();
+  if (!video) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Video not found' } }, 404);
+  }
+
+  const downloadKey = video.downloadKey || buildR2Key(video.id, STANDARD_DOWNLOAD_REL_PATH);
+  const head = await c.env.MEDIA_BUCKET.head(downloadKey);
+  if (head) {
+    await c.env.MEDIA_BUCKET.delete(downloadKey);
+  }
+
+  const freedBytes = head?.size ?? (video.downloadSizeBytes && video.downloadSizeBytes > 0 ? video.downloadSizeBytes : 0);
+  const nextSizeBytes = Math.max(0, (video.sizeBytes ?? 0) - freedBytes);
+
+  await db
+    .update(schema.videos)
+    .set({
+      downloadKey: null,
+      downloadSizeBytes: null,
+      sizeBytes: nextSizeBytes,
+      allowDownload: false,
+      updatedAt: nowSec(),
+    })
+    .where(eq(schema.videos.id, videoId));
+
+  return c.json({
+    data: {
+      ok: true,
+      freedBytes,
+      sizeBytes: nextSizeBytes,
+      allowDownload: false,
+    },
+  });
 });
 
 adminRoutes.delete('/videos/:id', async (c) => {

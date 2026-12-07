@@ -1,4 +1,4 @@
-import { Loader2, Search, X } from 'lucide-react';
+import { Loader2, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { VideoCard } from '../components/video/VideoCard';
@@ -25,6 +25,7 @@ export function HomePage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [mobileSearch, setMobileSearch] = useState(q);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const mobileTimerRef = useRef<number | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
@@ -181,6 +182,21 @@ export function HomePage() {
     setSearchParams(next);
   };
 
+  const resetCatalogFilters = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('collection');
+    next.delete('tag');
+    next.delete('sort');
+    setSearchParams(next);
+  };
+
+  const activeFilterCount =
+    (collection ? 1 : 0) + (tag ? 1 : 0) + (!q && sort !== 'recorded_desc' ? 1 : 0);
+  const activeCollectionTitle =
+    collections.find((c) => c.slug === collection)?.title || collection;
+  const activeTagName = tags.find((tg) => tg.slug === tag)?.name || tag;
+  const hasAnyMobileFilters = collections.length > 0 || tags.length > 0 || !q;
+
   return (
     <main className="mx-auto max-w-[1800px] px-4 py-6 sm:px-6">
       {/* Mobile search bar */}
@@ -214,8 +230,143 @@ export function HomePage() {
         )}
       </form>
 
-      {/* Filters bar */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      {/* Mobile compact filters toggle & active chips */}
+      {(hasAnyMobileFilters || q) && (
+        <div className="mb-4 md:hidden">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasAnyMobileFilters && (
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen((v) => !v)}
+                aria-expanded={mobileFiltersOpen}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+                  mobileFiltersOpen || activeFilterCount > 0
+                    ? 'border-[var(--accent)]/60 bg-[var(--surface)] text-[var(--fg)]'
+                    : 'bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{t('home.filters')}</span>
+                {activeFilterCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-semibold text-[var(--accent-fg)]">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {q && (
+              <button
+                type="button"
+                onClick={() => updateParam('q', '')}
+                className="inline-flex items-center gap-1 rounded-md border bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:text-[var(--fg)]"
+              >
+                <span>« {q} »</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
+            {collection && (
+              <button
+                type="button"
+                onClick={() => updateParam('collection', '')}
+                className="inline-flex items-center gap-1 rounded-md border bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--fg)]"
+              >
+                <span className="max-w-[140px] truncate">{activeCollectionTitle}</span>
+                <X className="h-3 w-3 text-[var(--muted)]" />
+              </button>
+            )}
+
+            {tag && (
+              <button
+                type="button"
+                onClick={() => updateParam('tag', '')}
+                className="inline-flex items-center gap-1 rounded-md border bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--fg)]"
+              >
+                <span className="max-w-[140px] truncate">#{activeTagName}</span>
+                <X className="h-3 w-3 text-[var(--muted)]" />
+              </button>
+            )}
+          </div>
+
+          {mobileFiltersOpen && hasAnyMobileFilters && (
+            <div className="mt-2.5 space-y-2.5 rounded-lg border bg-[var(--surface)] p-3">
+              {collections.length > 0 && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--muted)]">
+                    {t('home.filterCollection')}
+                  </span>
+                  <select
+                    value={collection}
+                    onChange={(e) => updateParam('collection', e.target.value)}
+                    className="w-full rounded-md border bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--fg)]"
+                  >
+                    <option value="">{t('home.allCollections')}</option>
+                    {collections.map((c) => (
+                      <option key={c.id} value={c.slug}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {tags.length > 0 && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--muted)]">
+                    {t('home.filterTag')}
+                  </span>
+                  <select
+                    value={tag}
+                    onChange={(e) => updateParam('tag', e.target.value)}
+                    className="w-full rounded-md border bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--fg)]"
+                  >
+                    <option value="">{t('home.allTags')}</option>
+                    {tags.map((tg) => (
+                      <option key={tg.id} value={tg.slug}>
+                        #{tg.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {!q && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--muted)]">
+                    {t('home.filterSort')}
+                  </span>
+                  <select
+                    value={sort}
+                    onChange={(e) => updateParam('sort', e.target.value)}
+                    className="w-full rounded-md border bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--fg)]"
+                  >
+                    <option value="recorded_desc">{t('home.sortRecordedDesc')}</option>
+                    <option value="recorded_asc">{t('home.sortRecordedAsc')}</option>
+                    <option value="created_desc">{t('home.sortCreatedDesc')}</option>
+                    <option value="views_desc">{t('home.sortViewsDesc')}</option>
+                  </select>
+                </label>
+              )}
+
+              {activeFilterCount > 0 && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={resetCatalogFilters}
+                    className="text-xs font-medium text-[var(--accent)] hover:underline"
+                  >
+                    {t('home.resetFilters')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Desktop filters bar */}
+      <div className="mb-6 hidden flex-wrap items-center justify-between gap-3 md:flex">
         <div className="flex flex-wrap items-center gap-2">
           {collections.length > 0 && (
             <select

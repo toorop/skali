@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import { apiRequest } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { formatDuration, parseTimecode } from '../../lib/format';
+import { formatDuration, formatStorageSize, parseTimecode } from '../../lib/format';
 import { generateCollectionOgCardBlob, generateOgCardBlob } from '../../lib/ogCanvas';
 import type {
   AdminUserItem,
@@ -35,7 +35,7 @@ export function VideoEditorPanel({
   onSaved,
   onDeleted,
 }: VideoEditorPanelProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { site } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -53,6 +53,9 @@ export function VideoEditorPanel({
   const [allowEmbed, setAllowEmbed] = useState(true);
   const [allowDownload, setAllowDownload] = useState(false);
   const [hasStandardDownload, setHasStandardDownload] = useState<boolean | undefined>(undefined);
+  const [downloadSizeBytes, setDownloadSizeBytes] = useState<number | null>(null);
+  const [deletingMp4, setDeletingMp4] = useState(false);
+  const [mp4DeletedBytes, setMp4DeletedBytes] = useState<number | null>(null);
   const [selectedThumbnailKey, setSelectedThumbnailKey] = useState<string | null>(null);
   const [currentThumbUrl, setCurrentThumbUrl] = useState<string | null>(null);
   const [autoThumbnails, setAutoThumbnails] = useState<Array<{ key: string; url: string }>>([]);
@@ -88,6 +91,12 @@ export function VideoEditorPanel({
         setAllowEmbed(v.allowEmbed);
         setAllowDownload(Boolean(v.allowDownload));
         setHasStandardDownload(v.hasStandardDownload);
+        setDownloadSizeBytes(
+          typeof v.downloadSizeBytes === 'number' && v.downloadSizeBytes > 0
+            ? v.downloadSizeBytes
+            : null,
+        );
+        setMp4DeletedBytes(null);
         setSelectedThumbnailKey(v.selectedThumbnailKey ?? null);
         setCurrentThumbUrl(v.thumbnailUrl);
         setAutoThumbnails(v.autoThumbnails ?? []);
@@ -126,6 +135,30 @@ export function VideoEditorPanel({
       });
     } catch {
       // Best-effort OG card update
+    }
+  };
+
+  const handleDeleteMp4 = async () => {
+    const sizeLabel = downloadSizeBytes ? formatStorageSize(downloadSizeBytes, locale) : '';
+    const confirmMsg = sizeLabel
+      ? t('admin.deleteMp4ConfirmWithSize').replace('{size}', sizeLabel)
+      : t('admin.deleteMp4Confirm');
+    if (!window.confirm(confirmMsg)) return;
+    setDeletingMp4(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        freedBytes: number;
+        sizeBytes: number;
+        allowDownload: boolean;
+      }>(`/api/admin/videos/${videoId}/download`, { method: 'DELETE' });
+      setHasStandardDownload(false);
+      setDownloadSizeBytes(null);
+      setAllowDownload(false);
+      setMp4DeletedBytes(res.freedBytes);
+      onSaved();
+    } finally {
+      setDeletingMp4(false);
     }
   };
 
@@ -543,6 +576,42 @@ export function VideoEditorPanel({
             <span>{t('admin.allowDownload')}</span>
           </label>
         </div>
+
+        {hasStandardDownload === true && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-[var(--bg)] px-3 py-2 text-xs">
+            <span className="text-[var(--muted)]">
+              {downloadSizeBytes
+                ? t('admin.mp4FilePresentWithSize').replace(
+                    '{size}',
+                    formatStorageSize(downloadSizeBytes, locale),
+                  )
+                : t('admin.mp4FilePresent')}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleDeleteMp4()}
+              disabled={deletingMp4}
+              className="inline-flex items-center gap-1.5 rounded border border-red-500/35 px-2.5 py-1 text-[11px] font-medium text-red-400 transition hover:bg-red-500/10 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {deletingMp4 ? t('common.loading') : t('admin.deleteMp4')}
+            </button>
+          </div>
+        )}
+
+        {mp4DeletedBytes !== null && (
+          <div className="flex items-center gap-1.5 text-xs text-emerald-400">
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {mp4DeletedBytes > 0
+                ? t('admin.mp4DeletedWithSize').replace(
+                    '{size}',
+                    formatStorageSize(mp4DeletedBytes, locale),
+                  )
+                : t('admin.mp4Deleted')}
+            </span>
+          </div>
+        )}
 
         {allowDownload && hasStandardDownload === false && (
           <div className="flex items-start gap-2.5 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
