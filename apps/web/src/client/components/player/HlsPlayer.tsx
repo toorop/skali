@@ -24,6 +24,49 @@ interface WebKitVideoElement extends HTMLVideoElement {
   webkitDisplayingFullscreen?: boolean;
 }
 
+const BW_STORAGE_KEY = 'skali:hls_bw_bps';
+const CONTROLS_HIDE_DELAY_MS = 2800;
+
+interface NetworkInformationLike {
+  downlink?: number;
+}
+
+function getInitialBandwidthEstimate(): number {
+  try {
+    const raw = window.sessionStorage.getItem(BW_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed) && parsed >= 500_000 && parsed <= 150_000_000) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage access restrictions (private mode / sandboxed iframe)
+  }
+
+  const nav = navigator as Navigator & { connection?: NetworkInformationLike };
+  const downlinkMbps = nav.connection?.downlink;
+  if (typeof downlinkMbps === 'number' && Number.isFinite(downlinkMbps) && downlinkMbps > 0) {
+    // Chrome caps downlink at 10 Mbps; start safely around the reported link speed so slow
+    // connections never stall while broadband/4G/5G starts high and climbs quickly to 4K.
+    return Math.round(Math.min(Math.max(downlinkMbps * 1_000_000, 500_000), 12_000_000));
+  }
+
+  // Modern default: starts smoothly in 720p/1080p without stalling slow links,
+  // then climbs quickly to 1440p/4K after segment 0.
+  return 5_000_000;
+}
+
+function saveBandwidthEstimate(bps: number): void {
+  if (!Number.isFinite(bps) || bps < 500_000) return;
+  try {
+    const clamped = Math.round(Math.min(bps, 150_000_000));
+    window.sessionStorage.setItem(BW_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function isIosWebKit(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
@@ -80,6 +123,8 @@ export function HlsPlayer({
   const hlsLoadStartedRef = useRef(false);
   const barRef = useRef<HTMLDivElement>(null);
   const hideControlsTimer = useRef<number | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
+  const [touchMode, setTouchMode] = useState(false);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const remotePlayerRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -169,7 +214,15 @@ export function HlsPlayer({
         enableWorker: true,
         autoStartLoad: autoPlay,
         backBufferLength: 60,
-        capLevelToPlayerSize: true,
+        maxBufferLength: 15,
+        maxMaxBufferLength: 30,
+        capLevelToPlayerSize: false,
+        abrEwmaDefaultEstimate: getInitialBandwidthEstimate(),
+        abrEwmaDefaultEstimateMax: 50_000_000,
+        abrEwmaFastVoD: 1.5,
+        abrEwmaSlowVoD: 3.0,
+        abrBandWidthFactor: 0.9,
+        abrBandWidthUpFactor: 0.75,
         startPosition: initialPositionSec > 2 ? initialPositionSec : -1,
       });
       hlsRef.current = hls;
@@ -197,6 +250,12 @@ export function HlsPlayer({
       hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
         const lvl = hls.levels[data.level];
         setActiveAutoHeight(lvl?.height || null);
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (hls.bandwidthEstimate > 0) {
+          saveBandwidthEstimate(hls.bandwidthEstimate);
+        }
       });
 
       hls.loadSource(masterUrl);
@@ -622,8 +681,14 @@ export function HlsPlayer({
   useEffect(() => {
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
     const video = videoRef.current;
-    const onFs = () =>
-      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    const onFs = () => {
+      const entering = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+      setIsFullscreen(entering);
+      // Re-evaluate ABR immediately when entering fullscreen while staying in Auto mode
+      if (entering && hlsRef.current?.autoLevelEnabled) {
+        hlsRef.current.nextAutoLevel = -1;
+      }
+    };
     const onWebkitBegin = () => setIsFullscreen(true);
     const onWebkitEnd = () => setIsFullscreen(false);
 
@@ -679,15 +744,70 @@ export function HlsPlayer({
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePlay, toggleMute, toggleFullscreen]);
 
-  const revealControls = () => {
-    setControlsVisible(true);
-    if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
-    if (playing) {
+  const clearHideControlsTimer = useCallback(() => {
+    if (hideControlsTimer.current !== null) {
+      window.clearTimeout(hideControlsTimer.current);
+      hideControlsTimer.current = null;
+    }
+  }, []);
+
+  const scheduleControlsHide = useCallback(() => {
+    clearHideControlsTimer();
+    if (playing && !showSettings) {
       hideControlsTimer.current = window.setTimeout(() => {
+        hideControlsTimer.current = null;
         setControlsVisible(false);
         setShowSettings(false);
-      }, 2800);
+      }, CONTROLS_HIDE_DELAY_MS);
     }
+  }, [clearHideControlsTimer, playing, showSettings]);
+
+  // Reliably auto-hide controls on both touch (mobile/fullscreen) and desktop whenever playing
+  useEffect(() => {
+    if (!playing) {
+      clearHideControlsTimer();
+      setControlsVisible(true);
+      return;
+    }
+    if (showSettings) {
+      clearHideControlsTimer();
+      setControlsVisible(true);
+      return;
+    }
+    if (controlsVisible) {
+      scheduleControlsHide();
+    }
+    return () => {
+      clearHideControlsTimer();
+    };
+  }, [playing, isFullscreen, showSettings, controlsVisible, clearHideControlsTimer, scheduleControlsHide]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleControlsHide();
+  }, [scheduleControlsHide]);
+
+  const handleVideoPointerDown = (e: React.PointerEvent<HTMLVideoElement>) => {
+    lastPointerTypeRef.current = e.pointerType || 'mouse';
+    setTouchMode(e.pointerType === 'touch');
+  };
+
+  const handleVideoClick = () => {
+    if (lastPointerTypeRef.current === 'touch') {
+      if (!playing) {
+        togglePlay();
+        revealControls();
+      } else if (controlsVisible) {
+        clearHideControlsTimer();
+        setControlsVisible(false);
+        setShowSettings(false);
+      } else {
+        revealControls();
+      }
+      return;
+    }
+    togglePlay();
+    revealControls();
   };
 
   const handleBarMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -749,11 +869,21 @@ export function HlsPlayer({
   return (
     <div
       ref={containerRef}
-      onMouseMove={revealControls}
-      onMouseLeave={() => playing && setControlsVisible(false)}
+      onPointerMove={(e) => {
+        if (e.pointerType === 'mouse') {
+          setTouchMode(false);
+          revealControls();
+        }
+      }}
+      onMouseLeave={() => {
+        if (playing && !showSettings) {
+          clearHideControlsTimer();
+          setControlsVisible(false);
+        }
+      }}
       className={`group relative overflow-hidden bg-black select-none ${
         embed ? 'h-full w-full' : 'aspect-video w-full rounded-lg'
-      }`}
+      } ${isFullscreen && playing && !controlsVisible ? 'cursor-none' : ''}`}
     >
       <video
         ref={videoRef}
@@ -763,8 +893,13 @@ export function HlsPlayer({
         playsInline
         disableRemotePlayback={false}
         {...{ 'x-webkit-airplay': 'allow', airplay: 'allow' }}
-        onClick={togglePlay}
-        onDoubleClick={() => void toggleFullscreen()}
+        onPointerDown={handleVideoPointerDown}
+        onClick={handleVideoClick}
+        onDoubleClick={() => {
+          if (lastPointerTypeRef.current !== 'touch') {
+            void toggleFullscreen();
+          }
+        }}
         onPlay={() => {
           ensureHlsLoaded();
           setPlaying(true);
@@ -785,7 +920,9 @@ export function HlsPlayer({
         onLoadedMetadata={() => {
           if (!castConnected && videoRef.current) setDuration(videoRef.current.duration || 0);
         }}
-        className="h-full w-full cursor-pointer object-contain"
+        className={`h-full w-full object-contain ${
+          isFullscreen && playing && !controlsVisible ? 'cursor-none' : 'cursor-pointer'
+        }`}
       />
 
       {/* Active TV Cast overlay */}
@@ -805,20 +942,30 @@ export function HlsPlayer({
         </div>
       )}
 
-      {/* Centered Play overlay when paused */}
-      {!playing && !castConnected && (
+      {/* Centered Play / Pause overlay (always when paused; also on touch while controls are visible) */}
+      {!castConnected && (!playing || (touchMode && controlsVisible)) && (
         <button
           type="button"
-          onClick={togglePlay}
-          aria-label="Play"
+          onClick={() => {
+            togglePlay();
+            revealControls();
+          }}
+          aria-label={playing ? 'Pause' : 'Play'}
           className="absolute top-1/2 left-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-black/85"
         >
-          <Play className="ml-1 h-7 w-7 fill-white" />
+          {playing ? (
+            <Pause className="h-7 w-7 fill-white" />
+          ) : (
+            <Play className="ml-1 h-7 w-7 fill-white" />
+          )}
         </button>
       )}
 
       {/* Controls bar */}
       <div
+        onPointerDownCapture={() => {
+          if (playing) scheduleControlsHide();
+        }}
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3 pt-10 pb-3 text-white transition-opacity duration-200 ${
           controlsVisible || !playing ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
