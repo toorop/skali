@@ -247,20 +247,50 @@ export function AdminPage() {
   useEffect(() => {
     if (user?.role !== 'admin') return;
     let cancelled = false;
-    fetch('https://api.github.com/repos/toorop/skali/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json' },
-    })
-      .then(
-        (r) =>
-          (r.ok ? r.json() : null) as Promise<{ tag_name?: string; html_url?: string } | null> | null,
-      )
-      .then((data) => {
-        if (cancelled || !data?.tag_name) return;
-        const version = data.tag_name.replace(/^v/i, '');
-        const url = data.html_url || 'https://github.com/toorop/skali/releases/latest';
-        setLatestRelease({ version, url });
-      })
-      .catch(() => {});
+    type ReleasePayload = { version?: string; tag_name?: string; html_url?: string } | null;
+
+    const parseRelease = (data: ReleasePayload) => {
+      const raw = data?.version || data?.tag_name;
+      if (!raw) return null;
+      return {
+        version: raw.replace(/^v/i, ''),
+        url: data?.html_url || 'https://github.com/toorop/skali/releases/latest',
+      };
+    };
+
+    const run = async () => {
+      // Primary: static CORS JSON on skali.dppst.com (zero GitHub API rate limit behind VPN/NAT)
+      try {
+        const res = await fetch('https://skali.dppst.com/latest.json', {
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const parsed = parseRelease((await res.json()) as ReleasePayload);
+          if (!cancelled && parsed) {
+            setLatestRelease(parsed);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to GitHub REST API fallback
+      }
+
+      try {
+        const res = await fetch('https://api.github.com/repos/toorop/skali/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (res.ok) {
+          const parsed = parseRelease((await res.json()) as ReleasePayload);
+          if (!cancelled && parsed) {
+            setLatestRelease(parsed);
+          }
+        }
+      } catch {
+        // Non-critical update check
+      }
+    };
+
+    void run();
     return () => {
       cancelled = true;
     };

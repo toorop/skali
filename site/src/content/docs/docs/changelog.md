@@ -3,6 +3,14 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## Unreleased
+
+- **Rate-limit-free update checks (VPN / shared IP safe)**:
+  - **Desktop &amp; CLI**: switched `fetch_latest_release()` and `yt-dlp` update checks to resolve the latest tag via the rate-limit-free `github.com/.../releases/latest` redirect + `SHA256SUMS.txt` manifest (falling back to `api.github.com` only if needed), fixing silent `HTTP 403` rate-limit failures behind VPNs, office NATs, or mobile CGNAT.
+  - **Web Admin &amp; Site**: added a static CORS-enabled `https://skali.dppst.com/latest.json` endpoint used as the primary update check source in `/admin`.
+- **Linux UI freeze fix on external links &amp; logs folder**:
+  - Replaced all synchronous `open::that(...)` calls in the desktop app with detached background launches (`open::that_detached(...)` on a dedicated thread) so opening the logs folder or external links under Linux/Wayland (`xdg-open`) never freezes the Iced UI loop.
+
 ## v0.9.7 Public Beta (December 2026)
 
 - **HLS player mobile controls &amp; faster 4K ABR**:
