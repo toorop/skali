@@ -18,6 +18,13 @@ description: "Release history of Skali, the open-source self-hosted video platfo
   - **Web Admin**: added a **Delete MP4** button inside the video editor for videos with a stored `download/video.mp4` (`DELETE /api/admin/videos/:id/download`), reclaiming Cloudflare R2 storage and updating the R2 storage estimate immediately while keeping HLS playback intact.
   - **Mobile catalog**: compacted the `Collections / Tags / Sort` bar on small screens into a toggleable **Filters** drawer with active count badge, dismissible filter chips, and one-tap reset.
   - **Desktop app**: added an **About Skali** modal dialog (accessible from the footer bar, dismissible with `Esc` or click-outside) showing version, update status, platform, FFmpeg / `yt-dlp` status, MIT license, and quick links.
+- **Password-protected videos, Share links tracking &amp; cleanup**:
+  - **Multiple named passwords per video**: added **Password** visibility (hidden from the public catalog, fail-closed as `private` on rollback via expand-only D1 migration `0004_video_passwords.sql`). Create one or more named viewing passwords per video (e.g., per film festival, jury, or client) with optional expiration, AES-GCM encrypted admin reveal/copy, per-password view counts and last-used timestamps, individual revocation, and permanent delete/purge.
+  - **Zero-cookie, `<iframe>`-safe unlock**: visitors unlock `/v/:id` or `/embed/:id` via `POST /api/videos/:id/unlock`, receiving a stateless HMAC token kept in `sessionStorage` (no cookies, works in third-party embeds).
+  - **Secret share links tracking &amp; purge**: fixed view counting on video secret links (`?share=`), enriched `/admin` → **Shares** with target video/collection titles, expiration dates, and Active / Expired / Revoked badges, and added individual permanent delete plus one-click **Purge expired &amp; revoked** for both secret links and video passwords.
+- **Cloudflare stream health probe (anti-restriction detector)**:
+  - Added `GET /api/admin/stream-health` returning a short-lived signed HLS segment URL so external clients probe 64 bytes (`Range: bytes=0-63`) through the real public Cloudflare edge and verify binary fMP4 / MPEG-TS headers (detecting HTML *"This video has been restricted"* interceptions early).
+  - Wired automatically into `/admin` (passive browser probe + alert banner with appeal guide link), `Skali` Desktop's **Test** button, and the new CLI command `skali check-stream [--instance <name>] [--json]` (exit code `0` = OK, `2` = Cloudflare restriction detected, ready for hourly n8n / Uptime Kuma / cron alerts).
 
 ## v0.9.6 Public Beta (December 2026)
 
