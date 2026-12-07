@@ -35,6 +35,7 @@ Open-source, self-hosted video platform built for Cloudflare (Workers + Static A
 5. **Expand-only D1 migrations**: migrations under `apps/web/migrations/` must be additive so 1-click Workers rollback remains safe. Always verify new migrations are applied in `apps/web/tests/worker.test.ts` and packaged by `scripts/build-web-bundle.sh`.
 6. **1-click deploy compatibility**: production instances deployed via `skali-desktop` run in `worker_direct` mode without R2 S3 credentials; any new upload or media flow must work with the Worker R2 binding alone.
 7. **Bilingual UI (FR / EN)**: update both `apps/web/src/client/i18n/fr.json` and `en.json` for every user-facing string.
+8. **Web-first feature placement**: anything that can live in the web interface (`apps/web`) MUST be implemented there first so it is accessible from anywhere and benefits from richer web UI tooling. Keep `apps/desktop` minimal and focused strictly on tasks requiring the local machine (local FFmpeg encoding, upload/import pipelines, and Cloudflare deploy/update/teardown), with only brief contextual cues linking back to the web admin when useful.
 
 ## Release & Collaboration Conventions
 
