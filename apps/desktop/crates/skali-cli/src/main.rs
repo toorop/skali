@@ -17,7 +17,9 @@ use skali_core::import::{
     download_managed_ytdlp, fetch_youtube_catalog, locate_ytdlp,
 };
 use skali_core::updates::{APP_VERSION, fetch_latest_release, is_version_newer};
-use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient, run_publish_job};
+use skali_core::upload::{
+    JobStatus, PublishEvent, PublishQueue, SkaliClient, StreamHealthCheck, run_publish_job,
+};
 
 #[derive(Parser)]
 #[command(name = "skali", version, about = "Skali sovereign video publisher CLI")]
@@ -160,6 +162,15 @@ enum Commands {
     },
     /// Check for Skali App & Web updates from GitHub Releases
     CheckUpdates,
+    /// Probe an HLS segment externally to detect Cloudflare CDN restriction pages (exit 0=ok, 2=restricted)
+    CheckStream {
+        /// Target instance name (defaults to the active instance)
+        #[arg(long)]
+        instance: Option<String>,
+        /// Output machine-readable JSON (ideal for n8n / Uptime Kuma / cron alerts)
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -871,6 +882,55 @@ async fn main() -> Result<()> {
                     }
                 }
                 Err(err) => println!("Could not check GitHub Releases: {err}"),
+            }
+        }
+
+        Commands::CheckStream { instance, json } => {
+            let inst = resolve_instance(&cfg, instance.as_deref())?;
+            let client = SkaliClient::from_instance(inst)?;
+            let check = client.check_stream_health().await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&check)?);
+            } else {
+                match &check {
+                    StreamHealthCheck::Healthy {
+                        video_id,
+                        video_title,
+                        segment_path,
+                        http_status,
+                        content_type,
+                    } => {
+                        println!(
+                            "OK: '{}' stream healthy (video={} \"{}\", segment={}, HTTP {}, {})",
+                            inst.name,
+                            video_id,
+                            video_title.as_deref().unwrap_or(""),
+                            segment_path,
+                            http_status,
+                            content_type
+                        );
+                    }
+                    StreamHealthCheck::NoVideos => {
+                        println!("OK: '{}' has no published videos to probe yet.", inst.name);
+                    }
+                    StreamHealthCheck::Restricted {
+                        video_id,
+                        segment_path,
+                        http_status,
+                        content_type,
+                        snippet,
+                        ..
+                    } => {
+                        eprintln!(
+                            "RESTRICTED: '{}' returned non-video payload (video={}, segment={}, HTTP {}, content-type='{}', snippet='{}')",
+                            inst.name, video_id, segment_path, http_status, content_type, snippet
+                        );
+                        eprintln!("Appeal guide: https://skali.dppst.com/docs/cloudflare-terms/");
+                    }
+                }
+            }
+            if matches!(check, StreamHealthCheck::Restricted { .. }) {
+                std::process::exit(2);
             }
         }
     }

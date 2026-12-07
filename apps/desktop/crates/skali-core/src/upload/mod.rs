@@ -234,6 +234,74 @@ impl PublishQueue {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamHealthTarget {
+    pub status: String,
+    pub video_id: Option<String>,
+    pub video_title: Option<String>,
+    pub segment_path: Option<String>,
+    pub probe_url: Option<String>,
+    pub expected_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StreamHealthCheck {
+    Healthy {
+        video_id: String,
+        video_title: Option<String>,
+        segment_path: String,
+        http_status: u16,
+        content_type: String,
+    },
+    NoVideos,
+    Restricted {
+        video_id: String,
+        video_title: Option<String>,
+        segment_path: String,
+        http_status: u16,
+        content_type: String,
+        snippet: String,
+    },
+}
+
+/// Pure classifier for an external HLS media segment probe (`Range: bytes=0-63`).
+/// Returns `true` when the response looks like genuine binary fMP4 or MPEG-TS media,
+/// and `false` when intercepted (e.g. Cloudflare HTML "This video has been restricted").
+pub fn is_valid_stream_probe_sample(http_status: u16, content_type: &str, bytes: &[u8]) -> bool {
+    if http_status != 200 && http_status != 206 {
+        return false;
+    }
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("text/html") || ct.contains("application/xhtml") {
+        return false;
+    }
+    if bytes.is_empty() {
+        return false;
+    }
+    if let Some(&first) = bytes.iter().find(|b| !b.is_ascii_whitespace())
+        && first == b'<'
+    {
+        return false;
+    }
+    // MPEG-TS sync byte
+    if bytes[0] == 0x47 {
+        return true;
+    }
+    // ISO BMFF / fMP4 box type at bytes 4..8
+    if bytes.len() >= 8 {
+        let box_type = &bytes[4..8];
+        if matches!(
+            box_type,
+            b"ftyp" | b"styp" | b"moof" | b"sidx" | b"mdat" | b"free" | b"moov"
+        ) {
+            return true;
+        }
+    }
+    ct.starts_with("video/") || ct.contains("octet-stream") || ct.contains("mp4")
+}
+
 #[derive(Debug, Clone)]
 pub struct SkaliClient {
     base_url: String,
@@ -458,6 +526,79 @@ impl SkaliClient {
             anyhow::bail!("API key rejected or revoked");
         }
         Ok(env.data)
+    }
+
+    /// Probes an actual HLS segment through the instance's public URL (`Range: bytes=0-63`)
+    /// to detect Cloudflare edge HTML restriction pages before viewers report playback failures.
+    pub async fn check_stream_health(&self) -> Result<StreamHealthCheck> {
+        let resp = self
+            .http
+            .get(format!("{}/api/admin/stream-health", self.base_url))
+            .bearer_auth(&self.api_key)
+            .send()
+            .await
+            .context("Could not reach /api/admin/stream-health")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Stream health endpoint returned HTTP {}", resp.status());
+        }
+        let env: ApiEnvelope<StreamHealthTarget> = resp.json().await?;
+        let target = env.data;
+        if target.status != "ready" {
+            return Ok(StreamHealthCheck::NoVideos);
+        }
+        let Some(probe_rel) = target.probe_url else {
+            return Ok(StreamHealthCheck::NoVideos);
+        };
+        let video_id = target.video_id.unwrap_or_default();
+        let segment_path = target.segment_path.unwrap_or_default();
+
+        let full_url = if probe_rel.starts_with("http://") || probe_rel.starts_with("https://") {
+            probe_rel
+        } else {
+            format!("{}{}", self.base_url, probe_rel)
+        };
+
+        let seg_resp = self
+            .http
+            .get(&full_url)
+            .header(reqwest::header::RANGE, "bytes=0-63")
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+            .context("Could not fetch HLS probe segment")?;
+
+        let http_status = seg_resp.status().as_u16();
+        let content_type = seg_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = seg_resp.bytes().await.unwrap_or_default();
+        let sample = &bytes[..bytes.len().min(64)];
+
+        if is_valid_stream_probe_sample(http_status, &content_type, sample) {
+            Ok(StreamHealthCheck::Healthy {
+                video_id,
+                video_title: target.video_title,
+                segment_path,
+                http_status,
+                content_type,
+            })
+        } else {
+            let snippet = String::from_utf8_lossy(sample)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(StreamHealthCheck::Restricted {
+                video_id,
+                video_title: target.video_title,
+                segment_path,
+                http_status,
+                content_type,
+                snippet,
+            })
+        }
     }
 
     async fn init_upload(&self, req: &InitUploadRequest) -> Result<InitUploadResponse> {
@@ -1439,5 +1580,40 @@ mod tests {
                 .contains("hls/v0/seg_00001.m4s")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_stream_probe_samples_accurately() {
+        let fmp4_styp = b"\x00\x00\x00\x18stypmsdh\x00\x00\x00\x00msdhmsix";
+        assert!(is_valid_stream_probe_sample(
+            206,
+            "video/iso.segment",
+            fmp4_styp
+        ));
+
+        let fmp4_ftyp = b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2";
+        assert!(is_valid_stream_probe_sample(200, "video/mp4", fmp4_ftyp));
+
+        let mpeg_ts = b"\x47\x40\x00\x10\x00\x00\xb0\x0d";
+        assert!(is_valid_stream_probe_sample(206, "video/mp2t", mpeg_ts));
+
+        let cf_html = b"<!DOCTYPE html><html><body>This video has been restricted</body></html>";
+        assert!(!is_valid_stream_probe_sample(
+            200,
+            "text/html; charset=utf-8",
+            cf_html
+        ));
+        // Even if Content-Type is misleading, HTML markup is rejected
+        assert!(!is_valid_stream_probe_sample(
+            200,
+            "application/octet-stream",
+            cf_html
+        ));
+        assert!(!is_valid_stream_probe_sample(
+            403,
+            "video/iso.segment",
+            fmp4_styp
+        ));
+        assert!(!is_valid_stream_probe_sample(200, "video/mp4", b""));
     }
 }

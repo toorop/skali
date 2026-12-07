@@ -40,7 +40,7 @@ use skali_core::updates::{
     build_github_bug_report_url, fetch_latest_release, format_diagnostic_report, is_version_newer,
     sanitize_diagnostics,
 };
-use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient};
+use skali_core::upload::{JobStatus, PublishEvent, PublishQueue, SkaliClient, StreamHealthCheck};
 
 use crate::i18n::strings;
 use crate::worker::{
@@ -1486,7 +1486,11 @@ impl App {
                     .find(|i| i.name == name)
                     .cloned()
                 {
-                    self.inst_feedback = Some("Testing…".to_string());
+                    let lang = self.config.language;
+                    self.inst_feedback = Some(match lang {
+                        Language::Fr => "Test en cours…".to_string(),
+                        Language::En => "Testing…".to_string(),
+                    });
                     return Task::perform(
                         async move {
                             let client =
@@ -1499,8 +1503,35 @@ impl App {
                                 .and_then(|h| h.version)
                                 .map(|v| format!(" v{v}"))
                                 .unwrap_or_default();
+                            let stream_note = match client.check_stream_health().await {
+                                Ok(StreamHealthCheck::Healthy { .. }) => match lang {
+                                    Language::Fr => " · Flux vidéo OK".to_string(),
+                                    Language::En => " · Stream OK".to_string(),
+                                },
+                                Ok(StreamHealthCheck::NoVideos) => String::new(),
+                                Ok(StreamHealthCheck::Restricted {
+                                    http_status,
+                                    content_type,
+                                    ..
+                                }) => {
+                                    let ct = if content_type.is_empty() {
+                                        "unknown"
+                                    } else {
+                                        &content_type
+                                    };
+                                    return Err(match lang {
+                                        Language::Fr => format!(
+                                            "Restriction Cloudflare détectée sur le flux vidéo (HTTP {http_status}, {ct}) — voir skali.dppst.com/docs/cloudflare-terms/"
+                                        ),
+                                        Language::En => format!(
+                                            "Cloudflare video stream restriction detected (HTTP {http_status}, {ct}) — see skali.dppst.com/docs/cloudflare-terms/"
+                                        ),
+                                    });
+                                }
+                                Err(_) => String::new(),
+                            };
                             Ok(format!(
-                                "{}{ver} ({})",
+                                "{}{ver} ({}){stream_note}",
                                 me.site.name,
                                 me.user.map(|u| u.email).unwrap_or_default()
                             ))
