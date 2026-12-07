@@ -27,6 +27,70 @@ export function formatFileSize(bytes: number | null | undefined, locale: 'fr' | 
   return `${formatted}\u00A0${units[unitIdx]}`;
 }
 
+export const R2_FREE_STORAGE_GB = 10;
+export const R2_PRICE_PER_GB_MONTH_USD = 0.015;
+const DECIMAL_GB_BYTES = 1_000_000_000;
+
+export interface R2StorageEstimate {
+  totalBytes: number;
+  totalGb: number;
+  billableGb: number;
+  monthlyUsd: number;
+  freeTierUsedPct: number;
+}
+
+/**
+ * Estimates Cloudflare R2 Standard monthly storage cost from total bytes stored.
+ * Cloudflare R2 bills on decimal GB (10^9 bytes): first 10 GB/month free,
+ * $0.015/GB-month beyond 10 GB, $0 egress.
+ */
+export function estimateR2StorageCost(totalBytes: number): R2StorageEstimate {
+  const safeBytes = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+  const totalGb = safeBytes / DECIMAL_GB_BYTES;
+  const billableGb = Math.max(0, totalGb - R2_FREE_STORAGE_GB);
+  const monthlyUsd = billableGb * R2_PRICE_PER_GB_MONTH_USD;
+  const freeTierUsedPct = Math.min(100, (totalGb / R2_FREE_STORAGE_GB) * 100);
+  return {
+    totalBytes: safeBytes,
+    totalGb,
+    billableGb,
+    monthlyUsd,
+    freeTierUsedPct,
+  };
+}
+
+export function formatUsdMonthly(amountUsd: number, locale: 'fr' | 'en'): string {
+  const safe = Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : 0;
+  const formatted = new Intl.NumberFormat(locale === 'fr' ? 'fr-FR' : 'en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(safe);
+  return locale === 'fr' ? `${formatted} / mois` : `${formatted} / mo`;
+}
+
+/**
+ * Formats byte counts in decimal SI units (1 GB = 10^9 B) to match Cloudflare R2 billing.
+ */
+export function formatStorageSize(bytes: number | null | undefined, locale: 'fr' | 'en'): string {
+  const safe = Number.isFinite(bytes ?? 0) && (bytes ?? 0) > 0 ? (bytes as number) : 0;
+  const units = locale === 'fr' ? ['o', 'Ko', 'Mo', 'Go', 'To'] : ['B', 'KB', 'MB', 'GB', 'TB'];
+  if (safe === 0) return `0\u00A0${units[2]}`;
+  let value = safe;
+  let unitIdx = 0;
+  while (value >= 1000 && unitIdx < units.length - 1) {
+    value /= 1000;
+    unitIdx++;
+  }
+  const decimals = unitIdx <= 1 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  const formatted = new Intl.NumberFormat(locale === 'fr' ? 'fr-FR' : 'en-US', {
+    maximumFractionDigits: decimals,
+    minimumFractionDigits: 0,
+  }).format(value);
+  return `${formatted}\u00A0${units[unitIdx]}`;
+}
+
 export function formatViews(count: number | null | undefined, locale: 'fr' | 'en'): string {
   const n = Math.max(0, Math.floor(count || 0));
   const formatted = new Intl.NumberFormat(

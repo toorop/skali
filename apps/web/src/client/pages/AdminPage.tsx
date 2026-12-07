@@ -5,6 +5,7 @@ import {
   Copy,
   Film,
   Folder,
+  HardDrive,
   KeyRound,
   Link2,
   Plus,
@@ -21,7 +22,13 @@ import { ShareDialog } from '../components/video/ShareDialog';
 import { useI18n } from '../i18n';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatDate, formatDuration } from '../lib/format';
+import {
+  estimateR2StorageCost,
+  formatDate,
+  formatDuration,
+  formatStorageSize,
+  formatUsdMonthly,
+} from '../lib/format';
 import { generateCollectionOgCardBlob, generateSiteOgCardBlob } from '../lib/ogCanvas';
 import type {
   AdminUserItem,
@@ -200,6 +207,11 @@ export function AdminPage() {
       return tokens.every((tok) => haystack.includes(tok));
     });
   }, [videos, adminQuery, visibilityFilter]);
+
+  const storageSummary = useMemo(() => {
+    const totalBytes = videos.reduce((acc, v) => acc + (v.sizeBytes && v.sizeBytes > 0 ? v.sizeBytes : 0), 0);
+    return estimateR2StorageCost(totalBytes);
+  }, [videos]);
 
   const setAdminParam = (key: 'video' | 'q', value: string | null) => {
     const next = new URLSearchParams(searchParams);
@@ -571,6 +583,66 @@ export function AdminPage() {
             />
           )}
 
+          {/* Cloudflare R2 storage & estimated monthly cost (D1 sum) */}
+          <div className="rounded-lg border bg-[var(--surface)] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-[var(--bg)] text-[var(--muted)]">
+                  <HardDrive className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[var(--fg)]">
+                      {t('admin.storageTitle')}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums text-[var(--fg)]">
+                      {formatStorageSize(storageSummary.totalBytes, locale)}
+                    </span>
+                    <span className="text-[11px] text-[var(--muted)]">
+                      ·{' '}
+                      {videos.length === 1
+                        ? t('admin.storageVideoCountOne')
+                        : t('admin.storageVideoCountMany').replace('{count}', String(videos.length))}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    {t('admin.storageDisclaimer')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {storageSummary.monthlyUsd === 0 ? (
+                  <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                    {t('admin.storageFreeTierBadge')}
+                  </span>
+                ) : (
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                      {t('admin.storageEstimatedCost')}
+                    </div>
+                    <div className="text-sm font-semibold tabular-nums text-[var(--fg)]">
+                      ~{formatUsdMonthly(storageSummary.monthlyUsd, locale)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg)]">
+              <div
+                style={{ width: `${Math.max(storageSummary.totalBytes > 0 ? 1 : 0, storageSummary.freeTierUsedPct)}%` }}
+                className={`h-full rounded-full transition-all ${
+                  storageSummary.billableGb > 0
+                    ? 'bg-amber-500'
+                    : storageSummary.freeTierUsedPct >= 80
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-500'
+                }`}
+              />
+            </div>
+          </div>
+
           {/* Quick visibility filters + mobile search + active search count */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -668,6 +740,7 @@ export function AdminPage() {
                   <th className="px-4 py-3 font-medium">{t('admin.visibilityField')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.viewsCol')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.durationCol')}</th>
+                  <th className="px-4 py-3 font-medium">{t('admin.sizeCol')}</th>
                   <th className="px-4 py-3 font-medium">{t('admin.dateCol')}</th>
                   <th className="px-4 py-3 text-right font-medium" />
                 </tr>
@@ -719,6 +792,9 @@ export function AdminPage() {
                       <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
                         {formatDuration(v.durationSec)}
                       </td>
+                      <td className="px-4 py-3 tabular-nums text-[var(--muted)]">
+                        {v.sizeBytes && v.sizeBytes > 0 ? formatStorageSize(v.sizeBytes, locale) : '—'}
+                      </td>
                       <td className="px-4 py-3 text-[var(--muted)]">
                         {formatDate(v.recordedAt || v.createdAt, locale)}
                       </td>
@@ -745,7 +821,7 @@ export function AdminPage() {
                 })}
                 {filteredVideos.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-[var(--muted)]">
+                    <td colSpan={7} className="px-4 py-10 text-center text-[var(--muted)]">
                       {t('common.noResults')}
                     </td>
                   </tr>

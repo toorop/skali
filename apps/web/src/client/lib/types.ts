@@ -38,6 +38,8 @@ export interface VideoSummary {
   width: number;
   height: number;
   fps: number;
+  sizeBytes?: number;
+  downloadSizeBytes?: number | null;
   recordedAt: string | null;
   publishedAt: number | null;
   allowComments: boolean;
