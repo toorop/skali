@@ -3,6 +3,18 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## Unreleased
+
+- **HLS player mobile controls &amp; faster 4K ABR**:
+  - Fixed controls staying visible on mobile / touch fullscreen by running the auto-hide timer reliably on playback state changes, fullscreen transitions, and settings menu toggles; tapping the video on touch devices now toggles controls with a centered Play/Pause button while desktop click behavior stays unchanged.
+  - Improved adaptive bitrate ramp-up (`abrEwmaDefaultEstimate` initialized from link speed or session-measured bandwidth in `sessionStorage` with zero cookies, `abrEwmaDefaultEstimateMax: 50 Mbps`, faster VoD EWMA decay, `capLevelToPlayerSize: false`, and `maxBufferLength: 15s`) so slow connections still start immediately without stalling while fiber/4G/5G viewers switch to 1080p/1440p/4K right away.
+- **Cloudflare R2 storage usage &amp; monthly cost estimate**:
+  - **Web Admin**: added a compact Cloudflare R2 storage card at the top of the Videos tab showing total stored bytes across the library, 10 GB free-tier progress bar, estimated monthly R2 Standard cost (`$0.015/GB-month` beyond 10 GB, `$0` egress), plus per-video size in the admin table.
+  - **Desktop app**: added a sober, ephemeral single-line estimate on queued `Pending` jobs (computed via background `ffprobe` from the active encoding preset and MP4 download toggle) with a direct link to `/admin` for full instance storage details; automatically hidden once encoding starts.
+- **Catalog infinite scroll &amp; Admin pagination**:
+  - **Public catalog &amp; search**: added infinite scroll in batches of 24 videos (`IntersectionObserver` with a subtle **Load more** fallback, `loading="lazy"`, `decoding="async"`, and CSS `content-visibility: auto` to keep client memory usage light) plus `limit`/`offset` pagination support on `/api/search`.
+  - **Web Admin Videos table**: added a tabular pagination bar with configurable rows per page (`15 / 30 / 50 / 100`, default `30`), range counter (`1 – 30 of N`), and First / Previous / Next / Last navigation controls.
+
 ## v0.9.6 Public Beta (December 2026)
 
 - **Opt-in MP4 download generation at upload**:
