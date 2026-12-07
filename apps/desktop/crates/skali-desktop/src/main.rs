@@ -8,8 +8,8 @@ mod logging;
 mod worker;
 
 use iced::widget::{
-    Space, button, checkbox, column, container, mouse_area, pick_list, progress_bar, row, rule,
-    scrollable, svg, text, text_input, tooltip,
+    Space, button, center, checkbox, column, container, mouse_area, opaque, pick_list,
+    progress_bar, row, rule, scrollable, stack, svg, text, text_input, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, clipboard,
@@ -245,6 +245,7 @@ struct App {
     app_update_status: String,
     show_bug_report: bool,
     bug_copied: bool,
+    show_about: bool,
 
     // FFmpeg & yt-dlp state
     ffmpeg_bins: Option<FfmpegBins>,
@@ -389,6 +390,8 @@ enum Message {
     AppUpdateEvent(AppUpdateStreamEvent),
     DismissUpdateBanner,
     ToggleBugReport,
+    ToggleAbout,
+    CloseAbout,
     OpenGithubBugReport,
     CopyDiagnosticReport,
     CopyDeployLogs,
@@ -535,6 +538,7 @@ impl App {
             app_update_status: String::new(),
             show_bug_report: false,
             bug_copied: false,
+            show_about: false,
             ffmpeg_bins: None,
             hw_encoders: vec![HwEncoder::Cpu],
             ffmpeg_detecting: true,
@@ -701,7 +705,19 @@ impl App {
             Subscription::none()
         };
 
-        Subscription::batch([win_sub, zoom_sub, key_sub])
+        let esc_sub = if self.show_about {
+            keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                } => Some(Message::CloseAbout),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([win_sub, zoom_sub, key_sub, esc_sub])
     }
 
     fn probe_pending_jobs_task(&mut self) -> Task<Message> {
@@ -1710,6 +1726,14 @@ impl App {
             Message::ToggleBugReport => {
                 self.show_bug_report = !self.show_bug_report;
                 self.bug_copied = false;
+                Task::none()
+            }
+            Message::ToggleAbout => {
+                self.show_about = !self.show_about;
+                Task::none()
+            }
+            Message::CloseAbout => {
+                self.show_about = false;
                 Task::none()
             }
             Message::OpenGithubBugReport => {
@@ -3090,10 +3114,16 @@ impl App {
         };
         let footer_bar = container(
             row![
-                text(format!("© 2026 Skali  ·  v{APP_VERSION}  ·  MIT"))
-                    .size(12)
-                    .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
+                button(text(format!("© 2026 Skali  ·  v{APP_VERSION}  ·  MIT")).size(12))
+                    .on_press(Message::ToggleAbout)
+                    .padding([2, 4])
+                    .style(footer_link_btn),
                 Space::new().width(Length::Fill),
+                button(text(s.about).size(12))
+                    .on_press(Message::ToggleAbout)
+                    .padding([2, 6])
+                    .style(footer_link_btn),
+                text("·").size(12).color(Color::from_rgb8(0x4B, 0x55, 0x63)),
                 button(text(site_label).size(12))
                     .on_press(Message::OpenUrl("https://skali.dppst.com".to_string()))
                     .padding([2, 6])
@@ -3122,14 +3152,203 @@ impl App {
         .width(Length::Fill)
         .style(navbar_box);
 
-        let full_shell: Element<'_, Message> =
+        let base_shell: Element<'_, Message> =
             shell.push(rule::horizontal(1)).push(footer_bar).into();
+
+        let full_shell: Element<'_, Message> = if self.show_about {
+            stack![base_shell, self.view_about_modal()].into()
+        } else {
+            base_shell
+        };
 
         if USE_CUSTOM_TITLEBAR && !self.window_maximized {
             wrap_with_frameless_resize(full_shell)
         } else {
             full_shell
         }
+    }
+
+    fn view_about_modal(&self) -> Element<'_, Message> {
+        let s = strings(self.config.language);
+
+        let version_status: Element<'_, Message> = if let Some(rel) = &self.latest_release {
+            if is_version_newer(&rel.version, APP_VERSION) {
+                text(format!("{} (v{})", s.about_update_available, rel.version))
+                    .size(12)
+                    .color(Color::from_rgb8(0xF5, 0x9E, 0x0B))
+                    .into()
+            } else {
+                text(s.about_up_to_date)
+                    .size(12)
+                    .color(Color::from_rgb8(0x34, 0xD3, 0x99))
+                    .into()
+            }
+        } else {
+            Space::new().into()
+        };
+
+        let ffmpeg_val = if self.ffmpeg_detecting {
+            s.bin_status_detecting.to_string()
+        } else if let Some(bins) = &self.ffmpeg_bins {
+            if bins.version.trim().is_empty() {
+                s.bin_status_installed.to_string()
+            } else {
+                bins.version.clone()
+            }
+        } else {
+            s.bin_status_missing.to_string()
+        };
+
+        let ytdlp_val = if self.ytdlp_detecting {
+            s.bin_status_detecting.to_string()
+        } else if let Some(bin) = &self.ytdlp_bin {
+            if bin.version.trim().is_empty() {
+                s.bin_status_installed.to_string()
+            } else {
+                bin.version.clone()
+            }
+        } else {
+            s.bin_status_missing.to_string()
+        };
+
+        let platform_val = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
+
+        let info_row = |label: &'static str, value: String| -> Element<'_, Message> {
+            row![
+                text(label)
+                    .size(13)
+                    .color(Color::from_rgb8(0x8C, 0x93, 0xA3))
+                    .width(Length::Fixed(110.0)),
+                text(value)
+                    .size(13)
+                    .color(Color::from_rgb8(0xE5, 0xE7, 0xEB))
+                    .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let header = row![
+            svg(svg::Handle::from_memory(NAVBAR_LOGO_SVG))
+                .width(34)
+                .height(31),
+            column![
+                row![
+                    text(s.about_title)
+                        .size(18)
+                        .color(Color::from_rgb8(0xF3, 0xF4, 0xF6)),
+                    container(
+                        text(format!("v{APP_VERSION}"))
+                            .size(11)
+                            .color(Color::from_rgb8(0xF5, 0x9E, 0x0B))
+                    )
+                    .padding([2, 7])
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba8(
+                            0xF5, 0x9E, 0x0B, 0.14
+                        ))),
+                        border: Border {
+                            color: Color::from_rgba8(0xF5, 0x9E, 0x0B, 0.35),
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                version_status,
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            button(text("×").size(16))
+                .on_press(Message::CloseAbout)
+                .padding([2, 8])
+                .style(secondary_btn),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![
+                header,
+                text(s.about_tagline)
+                    .size(13)
+                    .color(Color::from_rgb8(0x9A, 0xA0, 0xAD)),
+                rule::horizontal(1),
+                column![
+                    info_row(s.about_version, format!("v{APP_VERSION}")),
+                    info_row(s.about_license, "MIT (Open Source)".to_string()),
+                    info_row(s.about_platform, platform_val),
+                    info_row("FFmpeg", ffmpeg_val),
+                    info_row("yt-dlp", ytdlp_val),
+                ]
+                .spacing(6),
+                rule::horizontal(1),
+                row![
+                    button(text(s.about_website).size(12))
+                        .on_press(Message::OpenUrl("https://skali.dppst.com".to_string()))
+                        .padding([6, 10])
+                        .style(secondary_btn),
+                    button(text("GitHub").size(12))
+                        .on_press(Message::OpenUrl(
+                            "https://github.com/toorop/skali".to_string()
+                        ))
+                        .padding([6, 10])
+                        .style(secondary_btn),
+                    button(text(s.about_mit_license).size(12))
+                        .on_press(Message::OpenUrl(
+                            "https://github.com/toorop/skali/blob/main/LICENSE".to_string()
+                        ))
+                        .padding([6, 10])
+                        .style(secondary_btn),
+                    button(text(s.check_updates).size(12))
+                        .on_press_maybe((!self.checking_updates).then_some(Message::CheckUpdates))
+                        .padding([6, 10])
+                        .style(secondary_btn),
+                ]
+                .spacing(6),
+                row![
+                    text("© 2026 Skali")
+                        .size(12)
+                        .color(Color::from_rgb8(0x6B, 0x72, 0x80)),
+                    Space::new().width(Length::Fill),
+                    button(text(s.close).size(13))
+                        .on_press(Message::CloseAbout)
+                        .padding([6, 14])
+                        .style(primary_btn),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12),
+        )
+        .padding(20)
+        .width(Length::Fixed(520.0))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x14, 0x17, 0x1F))),
+            border: Border {
+                color: Color::from_rgb8(0x2A, 0x2F, 0x3D),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
+
+        opaque(
+            mouse_area(
+                center(opaque(card))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba8(
+                            0x06, 0x07, 0x0B, 0.72,
+                        ))),
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Message::CloseAbout),
+        )
     }
 
     fn view_publish(&self) -> Element<'_, Message> {
