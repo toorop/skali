@@ -41,4 +41,3 @@ Open-source, self-hosted video platform built for Cloudflare (Workers + Static A
 - Never bump versions, create tags, or deploy to production without explicit user approval.
 - Keep commits small, focused, and explicit (conventional prefixes: `feat(...)`, `fix(...)`, `test(...)`, `docs`).
 - Verify facts directly in the code rather than trusting notes alone.
-- Role split: Neon owns code; Claude owns promotion and documentation (site docs, marketing pages, notes).
