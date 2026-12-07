@@ -25,10 +25,10 @@ use skali_core::deploy::{
     DeployNewParams, DiscoveredSkaliInstance, detect_default_region, discover_skali_instances,
     normalize_instance_url,
 };
-use skali_core::encode::{EncodePreset, HwAccelPreference};
+use skali_core::encode::{EncodePreset, HwAccelPreference, estimate_encoded_storage};
 use skali_core::ffmpeg::{
-    FfmpegBins, FfmpegSource, FfmpegUpdateInfo, HwEncoder, check_ffmpeg_update, detect_hw_encoders,
-    locate_ffmpeg,
+    FfmpegBins, FfmpegSource, FfmpegUpdateInfo, HwEncoder, MediaProbe, check_ffmpeg_update,
+    detect_hw_encoders, locate_ffmpeg, probe_media,
 };
 use skali_core::import::{
     ImportMetadata, YoutubeCatalog, YoutubeCookieSource, YoutubeHistory, YoutubeJobSource,
@@ -232,6 +232,10 @@ struct App {
     window_maximized: bool,
     last_titlebar_click: Option<Instant>,
 
+    // Contextual pre-publish media probes (used only for Pending job storage estimates)
+    pending_probes: HashMap<String, MediaProbe>,
+    probing_jobs: HashSet<String>,
+
     // Updates & bug report
     latest_release: Option<LatestReleaseInfo>,
     instance_web_versions: HashMap<String, String>,
@@ -348,6 +352,7 @@ enum Message {
     SelectDefaultPreset(PresetOption),
     ToggleDefaultAllowDownload(bool),
     ToggleJobAllowDownload(String, bool),
+    JobProbeLoaded(String, Option<MediaProbe>),
     ToggleYoutubeAllowDownload(bool),
     StartQueue,
     CancelJob(String),
@@ -520,6 +525,8 @@ impl App {
             publish_notice: None,
             window_maximized: false,
             last_titlebar_click: None,
+            pending_probes: HashMap::new(),
+            probing_jobs: HashSet::new(),
             latest_release: None,
             instance_web_versions: HashMap::new(),
             update_banner_dismissed: false,
@@ -697,6 +704,43 @@ impl App {
         Subscription::batch([win_sub, zoom_sub, key_sub])
     }
 
+    fn probe_pending_jobs_task(&mut self) -> Task<Message> {
+        let Some(bins) = self.ffmpeg_bins.clone() else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        for job in &self.queue.jobs {
+            if job.status != JobStatus::Pending
+                || self.running_job_id.as_deref() == Some(&job.id)
+                || self.pending_probes.contains_key(&job.id)
+                || self.probing_jobs.contains(&job.id)
+                || !job.source_path.is_file()
+            {
+                continue;
+            }
+            let job_id = job.id.clone();
+            let path = job.source_path.clone();
+            let bins_cl = bins.clone();
+            self.probing_jobs.insert(job_id.clone());
+            tasks.push(Task::perform(
+                async move {
+                    let probe =
+                        tokio::task::spawn_blocking(move || probe_media(&bins_cl, &path).ok())
+                            .await
+                            .ok()
+                            .flatten();
+                    (job_id, probe)
+                },
+                |(id, probe)| Message::JobProbeLoaded(id, probe),
+            ));
+        }
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
+    }
+
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>) {
         if self.ffmpeg_bins.is_none() {
             return;
@@ -813,6 +857,8 @@ impl App {
 
         self.running_job_id = Some(job.id.clone());
         self.upload_speed.remove(&job.id);
+        self.pending_probes.remove(&job.id);
+        self.probing_jobs.remove(&job.id);
         self.queue.jobs[idx].status = if job.youtube_source.is_some()
             && (job.source_path.as_os_str().is_empty() || !job.source_path.exists())
         {
@@ -919,7 +965,7 @@ impl App {
             Message::FilesPicked(paths) => {
                 self.picking_files = false;
                 self.enqueue_paths(paths);
-                Task::none()
+                self.probe_pending_jobs_task()
             }
             Message::FileHovered => {
                 if self.ffmpeg_bins.is_some() && self.tab == Tab::Publish {
@@ -935,6 +981,7 @@ impl App {
                 self.hovering_file = false;
                 if self.ffmpeg_bins.is_some() {
                     self.enqueue_paths(vec![path]);
+                    return self.probe_pending_jobs_task();
                 }
                 Task::none()
             }
@@ -972,6 +1019,7 @@ impl App {
                     let paths = parse_clipboard_file_paths(&raw);
                     if !paths.is_empty() {
                         self.enqueue_paths(paths);
+                        return self.probe_pending_jobs_task();
                     }
                 } else {
                     // Fallback to standard clipboard text if wl-paste found no URI list
@@ -1000,6 +1048,19 @@ impl App {
             Message::SelectDefaultPreset(opt) => {
                 self.config.default_preset = opt.0;
                 let _ = self.config.save();
+                let mut queue_changed = false;
+                for job in &mut self.queue.jobs {
+                    if job.status == JobStatus::Pending
+                        && self.running_job_id.as_deref() != Some(&job.id)
+                        && !job.work_dir.join("hls").join("master.m3u8").exists()
+                    {
+                        job.preset = opt.0;
+                        queue_changed = true;
+                    }
+                }
+                if queue_changed {
+                    let _ = self.queue.save();
+                }
                 Task::none()
             }
             Message::ToggleDefaultAllowDownload(enabled) => {
@@ -1014,6 +1075,19 @@ impl App {
                 {
                     job.metadata.allow_download = enabled;
                     let _ = self.queue.save();
+                }
+                Task::none()
+            }
+            Message::JobProbeLoaded(job_id, probe) => {
+                self.probing_jobs.remove(&job_id);
+                if let Some(p) = probe
+                    && self
+                        .queue
+                        .jobs
+                        .iter()
+                        .any(|j| j.id == job_id && j.status == JobStatus::Pending)
+                {
+                    self.pending_probes.insert(job_id, p);
                 }
                 Task::none()
             }
@@ -1032,6 +1106,8 @@ impl App {
                 }
                 self.progress.remove(&job_id);
                 self.upload_speed.remove(&job_id);
+                self.pending_probes.remove(&job_id);
+                self.probing_jobs.remove(&job_id);
                 if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
                     let _ = std::fs::remove_dir_all(&job.work_dir);
                 }
@@ -1052,6 +1128,8 @@ impl App {
                 if self.running_job_id.as_deref() != Some(&job_id) {
                     tracing::info!(job_id = %job_id, "Removing job from queue");
                     self.upload_speed.remove(&job_id);
+                    self.pending_probes.remove(&job_id);
+                    self.probing_jobs.remove(&job_id);
                     if let Some(job) = self.queue.jobs.iter().find(|j| j.id == job_id) {
                         let _ = std::fs::remove_dir_all(&job.work_dir);
                     }
@@ -2359,7 +2437,7 @@ impl App {
                 }
                 self.ffmpeg_bins = bins;
                 self.hw_encoders = hw;
-                Task::none()
+                self.probe_pending_jobs_task()
             }
             Message::HwEncodersDetected(hw) => {
                 self.hw_encoders = hw;
@@ -3441,6 +3519,43 @@ impl App {
                 progress_bar(0.0..=100.0, pct).girth(4),
             ]
             .spacing(9);
+
+            // Contextual, ephemeral pre-publish storage & R2 cost hint (only while Pending)
+            if can_toggle_download
+                && job.status == JobStatus::Pending
+                && let Some(probe) = self.pending_probes.get(&job.id)
+            {
+                let est = estimate_encoded_storage(probe, job.preset, job.metadata.allow_download);
+                if est.total_bytes > 0 {
+                    let size_str = format_decimal_size(est.total_bytes, self.config.language);
+                    let cost_str =
+                        format_marginal_r2_cost(est.marginal_monthly_usd, self.config.language);
+                    let summary = format!("~{size_str} · {cost_str} {}", s.job_estimate_r2_note);
+                    let mut est_row = row![
+                        text(summary)
+                            .size(11.5)
+                            .color(Color::from_rgb8(0x8C, 0x93, 0xA3)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+
+                    if let Some(inst) = self
+                        .config
+                        .instances
+                        .iter()
+                        .find(|i| i.name == job.instance_name)
+                    {
+                        let admin_url = format!("{}/admin", inst.base_url.trim_end_matches('/'));
+                        est_row = est_row.push(Space::new().width(Length::Fill)).push(
+                            button(text(s.job_estimate_storage_link).size(11.5))
+                                .on_press(Message::OpenUrl(admin_url))
+                                .padding([1, 4])
+                                .style(footer_link_btn),
+                        );
+                    }
+                    card_col = card_col.push(est_row);
+                }
+            }
 
             if job.status == JobStatus::Completed
                 && let Some(yt) = &job.youtube_source
@@ -5985,6 +6100,49 @@ fn format_speed_human(bytes_per_sec: f64, lang: Language) -> String {
     )
 }
 
+/// Formats byte counts in decimal SI units (1 GB = 10^9 B) to match Cloudflare R2 billing.
+fn format_decimal_size(bytes: u64, lang: Language) -> String {
+    let units = match lang {
+        Language::Fr => ["o", "Ko", "Mo", "Go", "To"],
+        Language::En => ["B", "KB", "MB", "GB", "TB"],
+    };
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= 1000.0 && idx < units.len() - 1 {
+        val /= 1000.0;
+        idx += 1;
+    }
+    let raw = if idx <= 1 || val >= 100.0 {
+        format!("{:.0}", val)
+    } else {
+        format!("{:.1}", val)
+    };
+    let formatted = match lang {
+        Language::Fr => raw.replace('.', ","),
+        Language::En => raw,
+    };
+    format!("{formatted} {}", units[idx])
+}
+
+fn format_marginal_r2_cost(monthly_usd: f64, lang: Language) -> String {
+    let unit = match lang {
+        Language::Fr => "mois",
+        Language::En => "mo",
+    };
+    if monthly_usd < 0.01 {
+        match lang {
+            Language::Fr => format!("< 0,01 $/{unit}"),
+            Language::En => format!("< $0.01/{unit}"),
+        }
+    } else {
+        let raw = format!("{monthly_usd:.2}");
+        match lang {
+            Language::Fr => format!("~{} $/{unit}", raw.replace('.', ",")),
+            Language::En => format!("~${raw}/{unit}"),
+        }
+    }
+}
+
 fn cleanup_orphan_job_dirs(queue: &PublishQueue) {
     let Ok(jobs_root) = AppConfig::data_dir().map(|d| d.join("jobs")) else {
         return;
@@ -6027,5 +6185,19 @@ mod tests {
             format_speed_human(10.5 * 1024.0 * 1024.0, Language::Fr),
             "10,5 Mo/s"
         );
+    }
+
+    #[test]
+    fn formats_decimal_size_and_r2_cost_bilingually() {
+        assert_eq!(format_decimal_size(1_850_000_000, Language::Fr), "1,9 Go");
+        assert_eq!(format_decimal_size(1_850_000_000, Language::En), "1.9 GB");
+        assert_eq!(format_decimal_size(130_000_000, Language::Fr), "130 Mo");
+        assert_eq!(
+            format_marginal_r2_cost(0.002, Language::Fr),
+            "< 0,01 $/mois"
+        );
+        assert_eq!(format_marginal_r2_cost(0.002, Language::En), "< $0.01/mo");
+        assert_eq!(format_marginal_r2_cost(0.04, Language::Fr), "~0,04 $/mois");
+        assert_eq!(format_marginal_r2_cost(0.04, Language::En), "~$0.04/mo");
     }
 }
