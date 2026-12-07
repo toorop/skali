@@ -42,12 +42,12 @@
 
 ## Why Skali?
 
-- **100% on your own Cloudflare account**: 1 Worker + Static Assets, 1 D1 SQLite database, 1 private R2 bucket. Zero VPS, zero Docker, zero egress fees (first 10 GB free, then $0.015/GB/month).
+- **100% on your own Cloudflare account**: 1 Worker + Static Assets, 1 D1 SQLite database, 1 private R2 bucket. Zero VPS, zero Docker, zero egress fees (first 10 GB free, then $0.015/GB/month), with a built-in R2 storage &amp; monthly cost estimator in `/admin` and live pre-upload size hints in the desktop app.
 - **1-click deploy, update, rollback & teardown**: directly from the lightweight pure-Rust **Skali** desktop app (no Node.js or Wrangler required).
-- **Local GPU & CPU encoding**: adaptive **HLS fMP4 (CMAF)** up to 4K encoded once on your machine (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`, or standard CPU `libx264` on any laptop/PC), with 4 presets (`Archive / 4K HQ`, `Auto / 4K`, `1080p max`, `Eco`), 5 auto WebP thumbnails, WebVTT timeline scrubbing sprites, 1-click FFmpeg + `yt-dlp` setup, and resumable direct-to-R2 parallel uploads.
+- **Local GPU & CPU encoding**: adaptive **HLS fMP4 (CMAF)** up to 4K encoded once on your machine (`NVENC`, `VA-API`, `VideoToolbox`, `QSV`, `AMF`, or standard CPU `libx264` on any laptop/PC), with 4 presets (`Archive / 4K HQ`, `Auto / 4K`, `1080p max`, `Eco`), opt-in lossless faststart MP4 downloads, 5 auto WebP thumbnails, WebVTT timeline scrubbing sprites, 1-click FFmpeg + `yt-dlp` setup, and resumable direct-to-R2 parallel uploads.
 - **Privacy by design, zero cookie banner**: zero ads, zero third-party trackers, zero cookies for public or link-shared viewers, anonymous daily HMAC view counter (zero stored IP addresses), built-in `/privacy` page and optional `/legal` editor.
-- **Fine-grained sharing**: 4 visibility modes (`draft`, `private`, `restricted` by groups/accounts via passwordless Magic Links, `public`), revocable secret share links with optional expiration, Collections, tags, SQLite FTS5 search, and clean `<iframe>` embeds.
-- **Cinema-first playback everywhere**: silent HLS hover previews, chapters, auto-resume, AirPlay, Chromecast, and installable mobile PWA.
+- **Fine-grained sharing**: 4 visibility modes (`draft`, `private`, `restricted` by groups/accounts via passwordless Magic Links, `public`), universal privacy-friendly Share panel (timestamped links, pure-link social buttons, `<iframe>` embed), revocable secret share links with optional expiration, Collections, tags, and SQLite FTS5 search.
+- **Cinema-first playback & browsing everywhere**: fast 4K ABR, silent HLS hover previews, infinite-scroll catalog, paginated admin table, chapters, auto-resume, AirPlay, Chromecast, and installable mobile PWA.
 - **Multilingual**: ships in **English & French** in v1.0. Want another language? [Open an issue](https://github.com/toorop/skali/issues) and we'll prioritize based on demand.
 
 ---

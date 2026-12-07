@@ -11,11 +11,13 @@ Skali's web player is built around a quiet, cinema-first experience with zero cl
 
 Every video is served as modern **HLS fMP4 (CMAF)**:
 - **Safari, iOS, iPadOS &amp; AirPlay**: native hardware HLS playback.
-- **Chrome, Firefox, Edge, Android**: adaptive bitrate streaming via `hls.js`, automatically switching between 4K, 1080p, 720p, and 480p based on connection speed (with manual quality selection).
+- **Chrome, Firefox, Edge, Android**: adaptive bitrate streaming via `hls.js`, automatically switching between 4K, 1440p, 1080p, 720p, and 480p based on connection speed (with manual quality selection). Playback starts safely without stalling slow links, ramps up quickly to 1440p/4K on broadband/4G/5G, and remembers the measured tab bandwidth in `sessionStorage` (zero cookies) so subsequent videos start immediately at top quality.
+- **Mobile &amp; fullscreen controls**: tapping the video on touch devices toggles the overlay with a centered Play/Pause control, and controls auto-hide cleanly during playback and fullscreen transitions.
 
 ## Browsing & player conveniences
 
 - **Silent hover preview**: hovering over any video thumbnail in the catalog starts a muted, bandwidth-friendly HLS preview after a brief pause (480p/720p).
+- **Smooth catalog browsing &amp; admin management**: the public catalog and full-text search load seamlessly in batches of 24 via infinite scroll (with lazy thumbnails and CSS `content-visibility: auto` to keep browser memory light). In `/admin`, the Videos table includes a Cloudflare R2 storage &amp; monthly cost card (10 GB free-tier meter + per-video sizes) alongside classic tabular pagination (`15 / 30 / 50 / 100` rows per page).
 - **Instant playback on click**: clicking a video from the home page, search results, or a collection starts playback smoothly right away.
 - **Timeline hover sprites**: scrubbing the progress bar displays live frame previews generated via WebVTT sprite sheets.
 - **Chapters &amp; resume**: add clickable chapter timestamps in the video description; Skali remembers playback position locally in `localStorage` so viewers pick up right where they left off.

@@ -14,6 +14,9 @@ Yes. Skali is released under the **MIT licence**: free to use, modify, and self-
 ### Why does Cloudflare ask for a credit card to activate R2?
 Cloudflare requires a payment method on file to enable R2 Object Storage (to prevent abuse), even when your usage stays within the free tier (**10 GB storage/month, 1M Class A writes, 10M Class B reads, $0 egress**). Above 10 GB, storage is $0.015 per GB per month, and bandwidth remains $0.
 
+### How can I track my R2 storage usage and estimated monthly cost?
+Open **`/admin`** on your Skali web instance: the top of the **Videos** tab displays total stored volume across your library, a 10 GB free-tier progress bar, the estimated monthly Cloudflare R2 Standard cost (with `$0` egress), and the size of every video. Before uploading a new video in the desktop app, each **Pending** queue item also shows a live size and marginal cost estimate based on your selected preset and MP4 download option.
+
 ### Do I need to buy a domain name?
 No. You can deploy Skali on your free `*.workers.dev` subdomain and open `/admin` in one click from the Skali app. Adding a custom domain (like `video.yourdomain.com`) is optional and unlocks branded URLs plus automatic Cloudflare Email Service for Magic Links.
 

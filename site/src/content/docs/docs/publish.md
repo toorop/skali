@@ -27,7 +27,7 @@ Skali inspects every video with **FFprobe** (resolution, frame rate, duration, c
 | **Archive / 4K HQ** | Up to 2160p + 1440p + 1080p + 720p | Highest quality (CRF 19, up to 30 Mbps, 256 kbps audio) | Master-quality archival, cinema, high-bitrate 4K cameras &amp; drones |
 | **Auto / 4K** *(default)* | Up to 2160p + 1440p + 1080p + 720p | Balanced 4K (CRF 21, up to 22 Mbps, 192 kbps audio) | Everyday 4K &amp; HD libraries with a great quality/size balance |
 | **1080p max** | Up to 1080p + 720p | Crisp Full HD (CRF 21, up to 8 Mbps, 160 kbps audio) | Family videos, product demos, tutorials |
-| **Eco** | Up to 1080p + 720p | Compact bitrates (CRF 25, up to 4.5 Mbps) | Minimal R2 storage footprint &amp; slower connections |
+| **Eco** | Up to 1080p + 480p | Compact bitrates (CRF 25, up to 4.5 Mbps) | Minimal R2 storage footprint &amp; slower connections |
 
 > **Coming in a future release**: advanced settings are planned so power users can define their own custom encoding presets (resolutions, bitrates, and CRF ladders).
 
@@ -50,6 +50,14 @@ Skali inspects every video with **FFprobe** (resolution, frame rate, duration, c
 - **5 automatic WebP thumbnails** extracted across the timeline so you can pick the best cover frame (or upload a custom one in `/admin`).
 - **WebVTT timeline sprite sheet** for instant visual scrubbing previews when hovering the progress bar.
 - **Original shooting date (`recorded_at`)** extracted from container metadata so your library sorts chronologically when you want it to.
+
+## Pre-publish R2 storage &amp; cost estimate
+
+Before you start uploading, Skali probes each queued **Pending** video in the background with FFprobe and displays a discreet single-line estimate right on the queue card:
+
+- **Estimated final size** computed from the exact rendition ladder of your selected preset (and automatically updated live if you switch presets or toggle **Allow download (MP4)**).
+- **Marginal monthly R2 cost** (`$0.015 / GB-month` beyond Cloudflare R2's 10 GB free tier, with `$0` egress), plus a direct **Storage &amp; costs** link to your web instance's `/admin` panel for total library usage and free-tier progress.
+- **Zero clutter**: the hint disappears automatically once encoding starts.
 
 ## Resumable parallel uploads
 

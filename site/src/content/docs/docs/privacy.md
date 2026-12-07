@@ -12,7 +12,7 @@ Every Skali web instance is engineered so you need **no cookie consent banner**:
 - **Zero advertising &amp; zero third-party trackers**: no ad networks, no social pixels, no Google Analytics, no embedded third-party player scripts.
 - **Zero cookies for public &amp; link-shared viewers**: anyone watching a public video, a secret-link video, or an `<iframe>` embed receives **zero cookies**.
 - **Strictly functional session cookie**: the `skali_session` HTTP-only cookie is only set when an invited user or administrator signs in.
-- **Strictly functional `localStorage`**: used only for user preferences (theme, language, player volume, and playback resume position).
+- **Strictly functional browser storage (`localStorage` / `sessionStorage`)**: used only for user preferences (theme, language, player volume, admin table page size), playback resume position, and tab-local HLS bandwidth estimation — never for analytics or cross-site tracking.
 - **Anonymous view counter**: views are counted only after meaningful playback (10 seconds, or 50% on clips under 20 seconds) and deduplicated per day using a **daily rotating HMAC hash** without ever storing IP addresses or personal identifiers.
 - **Built-in `/privacy` &amp; optional `/legal` pages**: every instance ships with an always-on bilingual `/privacy` notice explaining this architecture, plus an optional `/legal` page editable from `/admin → Settings` (hidden from the footer if left empty).
 
