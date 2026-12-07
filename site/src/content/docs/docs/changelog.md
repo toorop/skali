@@ -14,6 +14,10 @@ description: "Release history of Skali, the open-source self-hosted video platfo
 - **Catalog infinite scroll &amp; Admin pagination**:
   - **Public catalog &amp; search**: added infinite scroll in batches of 24 videos (`IntersectionObserver` with a subtle **Load more** fallback, `loading="lazy"`, `decoding="async"`, and CSS `content-visibility: auto` to keep client memory usage light) plus `limit`/`offset` pagination support on `/api/search`.
   - **Web Admin Videos table**: added a tabular pagination bar with configurable rows per page (`15 / 30 / 50 / 100`, default `30`), range counter (`1 – 30 of N`), and First / Previous / Next / Last navigation controls.
+- **Admin MP4 cleanup, mobile catalog filters &amp; Desktop About dialog**:
+  - **Web Admin**: added a **Delete MP4** button inside the video editor for videos with a stored `download/video.mp4` (`DELETE /api/admin/videos/:id/download`), reclaiming Cloudflare R2 storage and updating the R2 storage estimate immediately while keeping HLS playback intact.
+  - **Mobile catalog**: compacted the `Collections / Tags / Sort` bar on small screens into a toggleable **Filters** drawer with active count badge, dismissible filter chips, and one-tap reset.
+  - **Desktop app**: added an **About Skali** modal dialog (accessible from the footer bar, dismissible with `Esc` or click-outside) showing version, update status, platform, FFmpeg / `yt-dlp` status, MIT license, and quick links.
 
 ## v0.9.6 Public Beta (December 2026)
 
