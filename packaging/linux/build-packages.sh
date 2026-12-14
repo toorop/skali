@@ -68,7 +68,7 @@ Section: video
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libxkbcommon0, libwayland-client0 | libx11-6
+Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0 | libx11-6
 Recommends: ffmpeg
 Suggests: yt-dlp, wl-clipboard
 Maintainer: Skali Maintainers <https://github.com/toorop/skali>
@@ -91,6 +91,7 @@ if command -v appimagetool >/dev/null 2>&1; then
   APPDIR="$WORK/Skali.AppDir"
   mkdir -p \
     "$APPDIR/usr/bin" \
+    "$APPDIR/usr/lib" \
     "$APPDIR/usr/share/applications" \
     "$APPDIR/usr/share/metainfo" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps"
@@ -104,12 +105,55 @@ if command -v appimagetool >/dev/null 2>&1; then
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$APPDIR/.DirIcon"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/skali.png"
 
-  cat > "$APPDIR/AppRun" <<'EOF'
+  # Bundle non-excludelist X11/xkb libraries dlopen'd at runtime by winit/iced
+  # so the AppImage launches cleanly on minimal X11 systems (e.g. Ubuntu 22.04).
+  BUNDLE_LIBS=(
+    libxkbcommon.so.0
+    libxkbcommon-x11.so.0
+    libxcb-xkb.so.1
+    libXcursor.so.1
+    libXrender.so.1
+    libXfixes.so.3
+    libXi.so.6
+    libXext.so.6
+  )
+  for soname in "${BUNDLE_LIBS[@]}"; do
+    lib_path="$(ldconfig -p 2>/dev/null | awk -v s="$soname" '$1 == s && $2 ~ /x86-64/ { print $NF; exit }')"
+    if [[ -n "$lib_path" && -f "$lib_path" ]]; then
+      cp -L "$lib_path" "$APPDIR/usr/lib/$soname"
+      chmod 644 "$APPDIR/usr/lib/$soname"
+    else
+      echo "WARNING: could not locate $soname to bundle into AppImage" >&2
+    fi
+  done
+
+  USE_LD_LIBRARY_PATH=true
+  if command -v patchelf >/dev/null 2>&1; then
+    # Use DT_RUNPATH so skali-desktop resolves bundled libs without leaking
+    # LD_LIBRARY_PATH to child processes (xdg-open, browser, ffmpeg, yt-dlp).
+    patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/skali-desktop"
+    for bundled in "$APPDIR/usr/lib"/*.so*; do
+      [[ -f "$bundled" ]] && patchelf --set-rpath '$ORIGIN' "$bundled"
+    done
+    USE_LD_LIBRARY_PATH=false
+  fi
+
+  if [[ "$USE_LD_LIBRARY_PATH" == true ]]; then
+    cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env bash
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/usr/bin/skali-desktop" "$@"
+EOF
+  else
+    cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
 exec "$HERE/usr/bin/skali-desktop" "$@"
 EOF
+  fi
   chmod +x "$APPDIR/AppRun"
 
   APPIMAGE_OUT="$OUT_DIR/Skali-v${VERSION}-x86_64.AppImage"

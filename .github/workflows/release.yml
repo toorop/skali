@@ -70,7 +70,9 @@ jobs:
       - name: Install Linux build dependencies & appimagetool
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev dpkg-dev file
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcursor-dev libxi-dev \
+            libwayland-dev libgtk-3-dev dpkg-dev file patchelf xvfb xdotool
           curl -fsSL -o /tmp/appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool
@@ -84,6 +86,47 @@ jobs:
           ./scripts/bump-version.sh "${{ needs.meta.outputs.version }}"
           cargo build --manifest-path apps/desktop/Cargo.toml --release --workspace
           ./packaging/linux/build-packages.sh "${{ needs.meta.outputs.version }}" apps/desktop/target/release dist-release
+      - name: Smoke-test AppImage under Xvfb
+        run: |
+          set -euo pipefail
+          APPIMAGE="$(ls dist-release/Skali-v*-x86_64.AppImage)"
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          (cd "$SMOKE_DIR" && "$OLDPWD/$APPIMAGE" --appimage-extract >/dev/null)
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libXcursor.so.1 libXi.so.6; do
+            test -f "$SMOKE_DIR/squashfs-root/usr/lib/$lib" || { echo "Missing bundled lib: $lib" >&2; exit 1; }
+          done
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
+            set -euo pipefail
+            LD_DEBUG=libs "$1/squashfs-root/AppRun" >"$1/app.log" 2>&1 &
+            PID=$!
+            FOUND=0
+            for _ in $(seq 1 15); do
+              if ! kill -0 "$PID" 2>/dev/null; then
+                echo "AppImage exited prematurely:" >&2
+                cat "$1/app.log" >&2
+                exit 1
+              fi
+              if xdotool search --onlyvisible --name "." >/dev/null 2>&1; then
+                FOUND=1
+                break
+              fi
+              sleep 1
+            done
+            kill "$PID" 2>/dev/null || true
+            wait "$PID" 2>/dev/null || true
+            if [[ "$FOUND" -ne 1 ]]; then
+              echo "No visible window detected within 15s:" >&2
+              cat "$1/app.log" >&2
+              exit 1
+            fi
+            if ! grep -q "squashfs-root/usr/lib/libxkbcommon-x11.so.0" "$1/app.log"; then
+              echo "libxkbcommon-x11.so.0 was NOT resolved from bundled usr/lib:" >&2
+              grep -i "libxkbcommon" "$1/app.log" >&2 || true
+              exit 1
+            fi
+            echo "AppImage Xvfb smoke-test passed (window visible + bundled libxkbcommon-x11 loaded)."
+          ' _ "$SMOKE_DIR"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages

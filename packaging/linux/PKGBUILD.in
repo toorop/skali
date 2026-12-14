@@ -6,7 +6,7 @@ pkgdesc="Sovereign self-hosted video publisher for Cloudflare (GUI + CLI)"
 arch=('x86_64')
 url="https://skali.dppst.com"
 license=('MIT')
-depends=('gtk3' 'libxkbcommon' 'wayland' 'libx11')
+depends=('gtk3' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libx11')
 optdepends=(
   'ffmpeg: local adaptive HLS video encoding (can also be downloaded inside Skali)'
   'yt-dlp: selective YouTube import (can also be downloaded inside Skali)'
