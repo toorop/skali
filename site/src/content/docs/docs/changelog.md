@@ -3,6 +3,13 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## v0.9.9 Public Beta (December 2026)
+
+- **Broad Linux distribution compatibility (AppImage, `.deb`, `.tar.gz`)**:
+  - Switched Linux release builds in GitHub Actions to Ubuntu 22.04 LTS (`glibc 2.35`) so published Linux binaries run across Ubuntu 22.04+, Debian 12+, Linux Mint, Fedora, and rolling distributions instead of requiring `glibc 2.43`.
+  - Statically linked `xz2` (`liblzma`) in the desktop &amp; CLI binaries to remove external shared-library dependencies beyond the base C runtime.
+  - Added AppStream metadata (`com.dppst.skali.appdata.xml`) and cleaned up `skali.desktop` categories for clean AppImageHub catalog integration.
+
 ## v0.9.8 Public Beta (December 2026)
 
 - **Rate-limit-free update checks (VPN / shared IP safe)**:
