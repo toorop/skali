@@ -3,6 +3,12 @@ title: Changelog
 description: "Release history of Skali, the open-source self-hosted video platform for Cloudflare: new features, fixes and download assets for each version."
 ---
 
+## v0.9.10 Public Beta (December 2026)
+
+- **Self-contained X11/xkb runtime libraries in Linux AppImage**:
+  - Bundled `libxkbcommon`, `libxkbcommon-x11`, `libxcb-xkb`, `libXcursor`, and `libXi` into the AppImage with `DT_RUNPATH` (`patchelf`, avoiding `LD_LIBRARY_PATH` leaks to child processes like `xdg-open` or `ffmpeg`) so Skali launches reliably on minimal X11 installations (including Ubuntu 22.04 LTS / AppImageHub).
+  - Added `libxkbcommon-x11` to `.deb` and Arch `PKGBUILD` dependencies, plus an automated headless `Xvfb` AppImage launch smoke-test in the Linux release workflow.
+
 ## v0.9.9 Public Beta (December 2026)
 
 - **Broad Linux distribution compatibility (AppImage, `.deb`, `.tar.gz`)**:
