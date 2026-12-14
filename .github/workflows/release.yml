@@ -120,7 +120,7 @@ jobs:
               cat "$1/app.log" >&2
               exit 1
             fi
-            if ! grep -q "squashfs-root/usr/lib/libxkbcommon-x11.so.0" "$1/app.log"; then
+            if ! grep -Eq "squashfs-root/usr/(bin/\.\./)?lib/libxkbcommon-x11\.so\.0" "$1/app.log"; then
               echo "libxkbcommon-x11.so.0 was NOT resolved from bundled usr/lib:" >&2
               grep -i "libxkbcommon" "$1/app.log" >&2 || true
               exit 1
