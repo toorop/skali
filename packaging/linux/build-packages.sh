@@ -47,6 +47,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_STAGE/DEBIAN" \
     "$DEB_STAGE/usr/bin" \
     "$DEB_STAGE/usr/share/applications" \
+    "$DEB_STAGE/usr/share/metainfo" \
     "$DEB_STAGE/usr/share/icons/hicolor/256x256/apps" \
     "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps" \
     "$DEB_STAGE/usr/share/doc/skali"
@@ -54,6 +55,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 755 "$BIN_DIR/skali-desktop" "$DEB_STAGE/usr/bin/skali-desktop"
   install -m 755 "$BIN_DIR/skali" "$DEB_STAGE/usr/bin/skali"
   install -m 644 "$ROOT_DIR/packaging/linux/skali.desktop" "$DEB_STAGE/usr/share/applications/skali.desktop"
+  install -m 644 "$ROOT_DIR/packaging/linux/com.dppst.skali.appdata.xml" "$DEB_STAGE/usr/share/metainfo/com.dppst.skali.appdata.xml"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$DEB_STAGE/usr/share/icons/hicolor/256x256/apps/skali.png"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/skali.svg"
   install -m 644 "$ROOT_DIR/LICENSE" "$DEB_STAGE/usr/share/doc/skali/copyright"
@@ -90,12 +92,14 @@ if command -v appimagetool >/dev/null 2>&1; then
   mkdir -p \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/applications" \
+    "$APPDIR/usr/share/metainfo" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
   install -m 755 "$BIN_DIR/skali-desktop" "$APPDIR/usr/bin/skali-desktop"
   install -m 755 "$BIN_DIR/skali" "$APPDIR/usr/bin/skali"
   install -m 644 "$ROOT_DIR/packaging/linux/skali.desktop" "$APPDIR/skali.desktop"
   install -m 644 "$ROOT_DIR/packaging/linux/skali.desktop" "$APPDIR/usr/share/applications/skali.desktop"
+  install -m 644 "$ROOT_DIR/packaging/linux/com.dppst.skali.appdata.xml" "$APPDIR/usr/share/metainfo/com.dppst.skali.appdata.xml"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$APPDIR/skali.png"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$APPDIR/.DirIcon"
   install -m 644 "$ROOT_DIR/assets/logo/skali-icon-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/skali.png"

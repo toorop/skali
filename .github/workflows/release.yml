@@ -62,7 +62,9 @@ jobs:
   linux:
     name: Linux (AppImage, .deb, .tar.gz, PKGBUILD)
     needs: meta
-    runs-on: ubuntu-latest
+    # Build on the oldest supported Ubuntu LTS (glibc 2.35) so the AppImage, .deb,
+    # and tarball run across Ubuntu 22.04+, Debian 12+, and other current distros.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux build dependencies & appimagetool
