@@ -1734,7 +1734,8 @@ impl App {
                                         .parent()
                                         .map(Path::to_path_buf)
                                         .unwrap_or_default();
-                                    open_external_detached(dir.clone());
+                                    // No file manager here: the command below already holds the
+                                    // full path, and a new window would cover the Copy button.
                                     self.app_update_status = match lang {
                                         Language::Fr => format!(
                                             "PKGBUILD enregistré{verified} dans {} — pour installer la mise à jour, lancez dans un terminal :",
