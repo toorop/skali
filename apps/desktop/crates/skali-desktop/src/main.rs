@@ -1721,7 +1721,8 @@ impl App {
                                 }
                                 AppUpdateKind::LinuxAppImage
                                 | AppUpdateKind::LinuxDeb
-                                | AppUpdateKind::LinuxTarball => {
+                                | AppUpdateKind::LinuxTarball
+                                | AppUpdateKind::ArchPkgbuild => {
                                     if let Some(dir) = upd.file_path.parent() {
                                         open_external_detached(dir.to_path_buf());
                                     }

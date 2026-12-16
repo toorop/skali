@@ -22,7 +22,15 @@ pub enum AppUpdateKind {
     LinuxAppImage,
     LinuxDeb,
     LinuxTarball,
+    /// Arch Linux / Omarchy install managed by pacman (`skali-bin` package): the release
+    /// `PKGBUILD` is downloaded into its own folder so the user can run `makepkg -si`.
+    ArchPkgbuild,
 }
+
+/// Name of the Arch Linux package built from `packaging/linux/PKGBUILD.in`.
+pub const ARCH_PACKAGE_NAME: &str = "skali-bin";
+/// pacman's local database: one `<pkgname>-<pkgver>-<pkgrel>` folder per installed package.
+const PACMAN_LOCAL_DB: &str = "/var/lib/pacman/local";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppReleaseAsset {
@@ -182,6 +190,7 @@ async fn fetch_latest_release_via_redirect(http: &reqwest::Client) -> Result<Lat
             format!("Skali-{tag}-x86_64.AppImage"),
             format!("skali_{version}_amd64.deb"),
             format!("skali-{tag}-linux-x86_64.tar.gz"),
+            "PKGBUILD".to_string(),
         ];
     }
 
@@ -255,18 +264,42 @@ async fn fetch_latest_release_via_api(http: &reqwest::Client) -> Result<LatestRe
 
 fn detect_platform_asset(assets: &[(String, String)]) -> Option<AppReleaseAsset> {
     let is_appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
-    let is_deb_install = cfg!(target_os = "linux")
-        && Path::new("/usr/bin/dpkg").exists()
-        && std::env::current_exe()
-            .ok()
-            .is_some_and(|p| p.starts_with("/usr/bin"));
+    let runs_from_usr_bin = std::env::current_exe()
+        .ok()
+        .is_some_and(|p| p.starts_with("/usr/bin"));
+    let is_pacman_install = cfg!(target_os = "linux")
+        && runs_from_usr_bin
+        && pacman_has_skali_bin(Path::new(PACMAN_LOCAL_DB));
+    let is_deb_install =
+        cfg!(target_os = "linux") && runs_from_usr_bin && Path::new("/usr/bin/dpkg").exists();
     select_platform_asset(
         assets,
         std::env::consts::OS,
         std::env::consts::ARCH,
         is_appimage,
+        is_pacman_install,
         is_deb_install,
     )
+}
+
+/// Returns `true` when pacman's local database lists the `skali-bin` package, i.e. Skali was
+/// installed on Arch / Omarchy from the `PKGBUILD` (manually with `makepkg -si`, or via the AUR).
+fn pacman_has_skali_bin(db_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(db_dir) else {
+        return false;
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_str().is_some_and(is_skali_bin_db_entry))
+}
+
+/// Matches a pacman local-db folder name `skali-bin-<pkgver>-<pkgrel>` (pkgver may carry an
+/// `<epoch>:` prefix). Rejects other packages sharing the prefix, such as `skali-bin-debug-…`.
+pub fn is_skali_bin_db_entry(name: &str) -> bool {
+    name.strip_prefix(ARCH_PACKAGE_NAME)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit())
 }
 
 /// Selects the matching desktop installer/package asset for a given OS & CPU architecture.
@@ -275,6 +308,7 @@ pub fn select_platform_asset(
     os: &str,
     arch: &str,
     is_appimage: bool,
+    is_pacman_install: bool,
     is_deb_install: bool,
 ) -> Option<AppReleaseAsset> {
     let pick = |pred: fn(&str) -> bool, kind: AppUpdateKind| {
@@ -307,6 +341,15 @@ pub fn select_platform_asset(
                     |n| n.ends_with("-x86_64.AppImage"),
                     AppUpdateKind::LinuxAppImage,
                 )
+            } else if is_pacman_install {
+                // Checked before `.deb`: `dpkg` can be installed on Arch too. Falls back to the
+                // tarball only if a release ever ships without a `PKGBUILD` asset.
+                pick(|n| n == "PKGBUILD", AppUpdateKind::ArchPkgbuild).or_else(|| {
+                    pick(
+                        |n| n.ends_with("-linux-x86_64.tar.gz"),
+                        AppUpdateKind::LinuxTarball,
+                    )
+                })
             } else if is_deb_install {
                 pick(|n| n.ends_with("_amd64.deb"), AppUpdateKind::LinuxDeb)
             } else {
@@ -370,9 +413,14 @@ where
         let part = parent.join(format!("{}.skali-update.part", asset.name));
         (target, part, true)
     } else {
-        let dl_dir = UserDirs::new()
+        let mut dl_dir = UserDirs::new()
             .and_then(|u| u.download_dir().map(Path::to_path_buf))
             .unwrap_or_else(|| std::env::temp_dir().join("skali-updates"));
+        if asset.kind == AppUpdateKind::ArchPkgbuild {
+            // makepkg builds in the PKGBUILD's folder: give each version its own folder
+            // (e.g. ~/Downloads/skali-bin-0.9.11/PKGBUILD) instead of a bare ~/Downloads/PKGBUILD.
+            dl_dir = dl_dir.join(arch_pkgbuild_dir_name(&release.version));
+        }
         fs::create_dir_all(&dl_dir)?;
         let target = dl_dir.join(&asset.name);
         let part = dl_dir.join(format!("{}.part", asset.name));
@@ -490,6 +538,11 @@ where
         sha256_verified,
         replaced_in_place,
     })
+}
+
+/// Folder name the release `PKGBUILD` is downloaded into, e.g. `skali-bin-0.9.11`.
+pub fn arch_pkgbuild_dir_name(version: &str) -> String {
+    format!("{ARCH_PACKAGE_NAME}-{version}")
 }
 
 /// Returns `true` if `latest` is strictly newer than `current` (major.minor.patch).
@@ -683,10 +736,11 @@ mod tests {
                 "skali-v0.9.3-linux-x86_64.tar.gz".into(),
                 "https://dl/tar.gz".into(),
             ),
+            ("PKGBUILD".into(), "https://dl/PKGBUILD".into()),
         ];
 
         assert_eq!(
-            select_platform_asset(&assets, "macos", "aarch64", false, false)
+            select_platform_asset(&assets, "macos", "aarch64", false, false, false)
                 .map(|a| (a.name, a.kind)),
             Some((
                 "Skali-v0.9.3-macos-arm64.dmg".into(),
@@ -694,7 +748,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            select_platform_asset(&assets, "macos", "x86_64", false, false)
+            select_platform_asset(&assets, "macos", "x86_64", false, false, false)
                 .map(|a| (a.name, a.kind)),
             Some((
                 "Skali-v0.9.3-macos-x86_64.dmg".into(),
@@ -702,7 +756,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            select_platform_asset(&assets, "windows", "x86_64", false, false)
+            select_platform_asset(&assets, "windows", "x86_64", false, false, false)
                 .map(|a| (a.name, a.kind)),
             Some((
                 "Skali-Setup-v0.9.3-x86_64.exe".into(),
@@ -710,7 +764,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            select_platform_asset(&assets, "linux", "x86_64", true, false)
+            select_platform_asset(&assets, "linux", "x86_64", true, false, false)
                 .map(|a| (a.name, a.kind)),
             Some((
                 "Skali-v0.9.3-x86_64.AppImage".into(),
@@ -718,18 +772,89 @@ mod tests {
             ))
         );
         assert_eq!(
-            select_platform_asset(&assets, "linux", "x86_64", false, true)
+            select_platform_asset(&assets, "linux", "x86_64", false, false, true)
                 .map(|a| (a.name, a.kind)),
             Some(("skali_0.9.3_amd64.deb".into(), AppUpdateKind::LinuxDeb))
         );
         assert_eq!(
-            select_platform_asset(&assets, "linux", "x86_64", false, false)
+            select_platform_asset(&assets, "linux", "x86_64", false, false, false)
                 .map(|a| (a.name, a.kind)),
             Some((
                 "skali-v0.9.3-linux-x86_64.tar.gz".into(),
                 AppUpdateKind::LinuxTarball
             ))
         );
+    }
+
+    #[test]
+    fn selects_pkgbuild_for_pacman_installs() {
+        let assets: Vec<(String, String)> = vec![
+            (
+                "Skali-v0.9.3-x86_64.AppImage".into(),
+                "https://dl/appimage".into(),
+            ),
+            ("skali_0.9.3_amd64.deb".into(), "https://dl/deb".into()),
+            (
+                "skali-v0.9.3-linux-x86_64.tar.gz".into(),
+                "https://dl/tar.gz".into(),
+            ),
+            ("PKGBUILD".into(), "https://dl/PKGBUILD".into()),
+        ];
+        let kind = |assets: &[(String, String)], appimage: bool, pacman: bool, deb: bool| {
+            select_platform_asset(assets, "linux", "x86_64", appimage, pacman, deb)
+                .map(|a| (a.name, a.kind))
+        };
+
+        // pacman install -> PKGBUILD, even when dpkg is also present on the Arch system.
+        let pkgbuild = Some(("PKGBUILD".to_string(), AppUpdateKind::ArchPkgbuild));
+        assert_eq!(kind(&assets, false, true, false), pkgbuild);
+        assert_eq!(kind(&assets, false, true, true), pkgbuild);
+        // A running AppImage keeps updating itself in place.
+        assert_eq!(
+            kind(&assets, true, true, false),
+            Some((
+                "Skali-v0.9.3-x86_64.AppImage".to_string(),
+                AppUpdateKind::LinuxAppImage
+            ))
+        );
+        // Release without a PKGBUILD asset -> tarball fallback.
+        assert_eq!(
+            kind(&assets[..3], false, true, false),
+            Some((
+                "skali-v0.9.3-linux-x86_64.tar.gz".to_string(),
+                AppUpdateKind::LinuxTarball
+            ))
+        );
+        // The PKGBUILD is never offered on Windows / macOS.
+        assert!(select_platform_asset(&assets, "windows", "x86_64", false, true, false).is_none());
+    }
+
+    #[test]
+    fn recognizes_skali_bin_pacman_db_entries() {
+        assert!(is_skali_bin_db_entry("skali-bin-0.9.10-1"));
+        assert!(is_skali_bin_db_entry("skali-bin-1:2.0.0-3"));
+        assert!(!is_skali_bin_db_entry("skali-bin-debug-0.9.10-1"));
+        assert!(!is_skali_bin_db_entry("skali-0.9.10-1"));
+        assert!(!is_skali_bin_db_entry("skali-bin"));
+        assert!(!is_skali_bin_db_entry("other-skali-bin-0.9.10-1"));
+    }
+
+    #[test]
+    fn detects_skali_bin_in_pacman_local_db() {
+        let db = std::env::temp_dir().join(format!("skali-pacman-db-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&db);
+        fs::create_dir_all(db.join("gtk3-1:3.24.49-1")).unwrap();
+        fs::create_dir_all(db.join("skali-bin-debug-0.9.10-1")).unwrap();
+        assert!(!pacman_has_skali_bin(&db));
+        fs::create_dir_all(db.join("skali-bin-0.9.10-1")).unwrap();
+        assert!(pacman_has_skali_bin(&db));
+        assert!(!pacman_has_skali_bin(&db.join("missing")));
+        let _ = fs::remove_dir_all(&db);
+    }
+
+    #[test]
+    fn names_pkgbuild_download_folder_per_version() {
+        assert_eq!(arch_pkgbuild_dir_name("0.9.11"), "skali-bin-0.9.11");
     }
 
     #[test]
