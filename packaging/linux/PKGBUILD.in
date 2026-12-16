@@ -14,6 +14,7 @@ optdepends=(
 )
 provides=('skali')
 conflicts=('skali')
+options=('!strip' '!debug')
 source=("https://github.com/toorop/skali/releases/download/v${pkgver}/skali-v${pkgver}-linux-x86_64.tar.gz")
 sha256sums=('@TAR_SHA256@')
 
