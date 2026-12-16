@@ -12,11 +12,11 @@ use iced::widget::{
     progress_bar, row, rule, scrollable, stack, svg, text, text_input, tooltip,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme, clipboard,
-    keyboard, mouse, window,
+    Alignment, Background, Border, Color, Element, Font, Length, Subscription, Task, Theme,
+    clipboard, keyboard, mouse, window,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use skali_core::config::{AppConfig, InstanceConfig, Language, clamp_ui_scale};
@@ -243,6 +243,10 @@ struct App {
     checking_updates: bool,
     app_updating: bool,
     app_update_status: String,
+    /// Shell command shown under the update banner once an Arch `PKGBUILD` was downloaded
+    /// (`cd '<dir>' && makepkg -si`), with its "copied" feedback flag.
+    app_update_install_cmd: Option<String>,
+    app_update_cmd_copied: bool,
     show_bug_report: bool,
     bug_copied: bool,
     show_about: bool,
@@ -395,6 +399,7 @@ enum Message {
     OpenGithubBugReport,
     CopyDiagnosticReport,
     CopyDeployLogs,
+    CopyAppUpdateCommand,
     ClearDeployLogs,
 
     // Cloudflare Deploy / Update / Rollback
@@ -536,6 +541,8 @@ impl App {
             checking_updates: true,
             app_updating: false,
             app_update_status: String::new(),
+            app_update_install_cmd: None,
+            app_update_cmd_copied: false,
             show_bug_report: false,
             bug_copied: false,
             show_about: false,
@@ -1634,6 +1641,8 @@ impl App {
                     return Task::none();
                 }
                 self.app_updating = true;
+                self.app_update_install_cmd = None;
+                self.app_update_cmd_copied = false;
                 self.app_update_status = match self.config.language {
                     Language::Fr => "Démarrage du téléchargement…".to_string(),
                     Language::En => "Starting download…".to_string(),
@@ -1719,10 +1728,29 @@ impl App {
                                         }
                                     }
                                 }
+                                AppUpdateKind::ArchPkgbuild => {
+                                    let dir = upd
+                                        .file_path
+                                        .parent()
+                                        .map(Path::to_path_buf)
+                                        .unwrap_or_default();
+                                    open_external_detached(dir.clone());
+                                    self.app_update_status = match lang {
+                                        Language::Fr => format!(
+                                            "PKGBUILD enregistré{verified} dans {} — pour installer la mise à jour, lancez dans un terminal :",
+                                            dir.display()
+                                        ),
+                                        Language::En => format!(
+                                            "PKGBUILD saved{verified} to {} — to install the update, run in a terminal:",
+                                            dir.display()
+                                        ),
+                                    };
+                                    self.app_update_install_cmd =
+                                        Some(makepkg_install_command(&dir));
+                                }
                                 AppUpdateKind::LinuxAppImage
                                 | AppUpdateKind::LinuxDeb
-                                | AppUpdateKind::LinuxTarball
-                                | AppUpdateKind::ArchPkgbuild => {
+                                | AppUpdateKind::LinuxTarball => {
                                     if let Some(dir) = upd.file_path.parent() {
                                         open_external_detached(dir.to_path_buf());
                                     }
@@ -1778,6 +1806,13 @@ impl App {
                 let report = self.build_diagnostic_report();
                 self.bug_copied = true;
                 clipboard::write(report)
+            }
+            Message::CopyAppUpdateCommand => {
+                let Some(cmd) = self.app_update_install_cmd.clone() else {
+                    return Task::none();
+                };
+                self.app_update_cmd_copied = true;
+                clipboard::write(cmd)
             }
             Message::CopyDeployLogs => {
                 let text = self.cf_deploy_logs.join("\n");
@@ -3064,6 +3099,29 @@ impl App {
                         } else {
                             Color::from_rgb8(0xE5, 0xE7, 0xEB)
                         }));
+                }
+                if let Some(cmd) = &self.app_update_install_cmd {
+                    upd_col = upd_col.push(
+                        row![
+                            text(cmd)
+                                .size(12)
+                                .font(Font::MONOSPACE)
+                                .color(Color::from_rgb8(0xFB, 0xBF, 0x24)),
+                            button(
+                                text(if self.app_update_cmd_copied {
+                                    s.copied_short
+                                } else {
+                                    s.copy_command
+                                })
+                                .size(12),
+                            )
+                            .on_press(Message::CopyAppUpdateCommand)
+                            .padding([3, 8])
+                            .style(secondary_btn),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
                 }
 
                 let upd_bar = container(upd_col)
@@ -6396,6 +6454,14 @@ fn format_marginal_r2_cost(monthly_usd: f64, lang: Language) -> String {
 
 /// Opens a URL or local folder/file without ever blocking the Iced UI thread
 /// (fixes Linux Wayland/xdg-open freezes when a file manager stays open).
+/// Builds the command that installs a downloaded Arch `PKGBUILD`, e.g.
+/// `cd '/home/me/Downloads/skali-bin-0.9.11' && makepkg -si`. The folder is single-quoted
+/// for the shell (an embedded `'` becomes `'\''`) so the user can paste it as is.
+fn makepkg_install_command(dir: &Path) -> String {
+    let quoted = dir.display().to_string().replace('\'', "'\\''");
+    format!("cd '{quoted}' && makepkg -si")
+}
+
 fn open_external_detached(target: impl Into<std::ffi::OsString>) {
     let target = target.into();
     let _ = std::thread::Builder::new()
@@ -6430,6 +6496,18 @@ fn cleanup_orphan_job_dirs(queue: &PublishQueue) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_pasteable_makepkg_command() {
+        assert_eq!(
+            makepkg_install_command(Path::new("/home/me/Téléchargements/skali-bin-0.9.11")),
+            "cd '/home/me/Téléchargements/skali-bin-0.9.11' && makepkg -si"
+        );
+        assert_eq!(
+            makepkg_install_command(Path::new("/home/me/My Downloads/it's/skali-bin-0.9.11")),
+            "cd '/home/me/My Downloads/it'\\''s/skali-bin-0.9.11' && makepkg -si"
+        );
+    }
 
     #[test]
     fn formats_bytes_human_bilingually() {
