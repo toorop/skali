@@ -1,22 +1,24 @@
 ---
 import Logo from './Logo.astro';
-import { GITHUB_REPO } from '../lib/downloads';
+import { DEMO_SITE_URL, GITHUB_REPO } from '../lib/downloads';
 ---
 
 <header class="top">
 	<div class="wrap">
 		<a class="brand" href="/"><Logo />Skali</a>
 		<nav aria-label="Main">
+			<a href={DEMO_SITE_URL} data-umami-event="cta-click" data-umami-event-label="nav-live-demo">Live demo</a>
 			<a href="/docs/">Docs</a>
 			<a href="/youtube-alternative/">YouTube alternative</a>
 			<a href="/skali-vs-vimeo-youtube/">Cost comparison</a>
 			<a href="/about/">About</a>
 			<a href={GITHUB_REPO}>GitHub</a>
 			<a class="btn btn-solid" href="/#download">Download</a>
-			<!-- Below 760px the links above are hidden: this menu (no JavaScript) gives access to them. -->
+			<!-- Below 900px the links above are hidden: this menu (no JavaScript) gives access to them. -->
 			<details class="menu">
 				<summary aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></summary>
 				<div class="menu-panel">
+					<a href={DEMO_SITE_URL} data-umami-event="cta-click" data-umami-event-label="menu-live-demo">Live demo</a>
 					<a href="/docs/">Docs</a>
 					<a href="/youtube-alternative/">YouTube alternative</a>
 					<a href="/skali-vs-vimeo-youtube/">Cost comparison</a>
@@ -44,7 +46,7 @@ import { GITHUB_REPO } from '../lib/downloads';
 	.menu-panel { position: absolute; right: 0; top: calc(100% + 8px); min-width: 220px; display: grid; padding: 6px; background: var(--s-panel); border: 1px solid var(--s-line); border-radius: 12px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5); }
 	.menu-panel a { display: block; padding: 12px 14px; border-radius: 8px; font-size: 16px; color: var(--s-ink); }
 	.menu-panel a:hover { background: var(--s-panel-hi); }
-	@media (max-width: 760px) {
+	@media (max-width: 900px) {
 		nav { gap: 10px; }
 		nav > a:not(.btn) { display: none; }
 		.menu { display: block; }

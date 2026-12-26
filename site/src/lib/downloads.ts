@@ -4,6 +4,9 @@ export const SKALI_VERSION = '0.9.10';
 export const GITHUB_REPO = 'https://github.com/toorop/skali';
 export const RELEASES_PAGE = `${GITHUB_REPO}/releases/latest`;
 
+// Public home page of the live Skali instance, linked by the "Live demo" buttons.
+export const DEMO_SITE_URL = 'https://video.dppst.com/';
+
 // Once the demo video is published on https://video.dppst.com, paste its public embed URL here
 // (e.g. 'https://video.dppst.com/embed/abc123') to replace the cinema preview on the home page.
 export const DEMO_VIDEO_EMBED_URL = 'https://video.dppst.com/embed/9pxAZBfWb3I2';

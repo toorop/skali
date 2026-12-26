@@ -2,7 +2,7 @@
 import Base from '../layouts/Base.astro';
 import DemoStage from '../components/DemoStage.astro';
 import ScreenshotCarousel from '../components/ScreenshotCarousel.astro';
-import { DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE, DOWNLOADS, DOWNLOAD_OS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
+import { DEMO_SITE_URL, DEMO_VIDEO, DEMO_VIDEO_EMBED_URL, DEMO_VIDEO_TITLE, DOWNLOADS, DOWNLOAD_OS, GITHUB_REPO, RELEASES_PAGE, SKALI_VERSION } from '../lib/downloads';
 import { AUTHOR, AUTHOR_ID, SITE_URL, SOFTWARE_ID, WEBSITE_ID } from '../lib/schema';
 import shotWebHome from '../assets/screenshots/web-home.png';
 import shotWebPlayer from '../assets/screenshots/web-player.png';
@@ -149,6 +149,7 @@ const jsonLd = [
 			</p>
 			<div class="actions">
 				<a class="btn btn-solid" href="#download" data-umami-event="cta-click" data-umami-event-label="hero-download">Download Skali v{SKALI_VERSION}</a>
+				<a class="btn btn-line" href={DEMO_SITE_URL} data-umami-event="cta-click" data-umami-event-label="hero-live-demo">Live demo</a>
 				<a class="btn btn-line" href="/docs/one-click-deploy/" data-umami-event="cta-click" data-umami-event-label="hero-setup-guide">1-click setup guide</a>
 			</div>
 		</div>
