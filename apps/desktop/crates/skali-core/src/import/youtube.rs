@@ -748,13 +748,10 @@ where
                 .parse::<u32>()
                 .ok();
 
-            let parsed_pct = pct_raw
-                .parse::<f32>()
-                .ok()
-                .or_else(|| match (frag_idx, frag_cnt) {
-                    (Some(i), Some(c)) if c > 0 => Some((i as f32 / c as f32) * 100.0),
-                    _ => None,
-                });
+            let parsed_pct = pct_raw.parse::<f32>().ok().or(match (frag_idx, frag_cnt) {
+                (Some(i), Some(c)) if c > 0 => Some((i as f32 / c as f32) * 100.0),
+                _ => None,
+            });
 
             if let Some(pct) = parsed_pct {
                 let speed =
